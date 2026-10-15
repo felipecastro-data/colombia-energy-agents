@@ -3,12 +3,12 @@
 A budget-friendly multi-agent system built on Claude Code. A team of agents
 answers questions about Colombia's wholesale energy market using XM's free
 public API, and every step they take is streamed to a local event server that
-will power a live node-graph dashboard.
+powers a live node-graph dashboard with metrics and a workflow builder.
 
 Runs entirely on a Claude Pro plan: no API key, no paid data.
 
 ```
-Claude Code session (orchestrator)
+Claude Code session (orchestrator)  ◀── claude -p, started by a workflow run
   ├─ data-engineer (Sonnet)  → scripts/xm_fetch.py → data/energy.duckdb
   ├─ analyst       (Haiku)   → scripts/query.py (read-only SQL)
   ├─ reporter      (Haiku)   → reports/*.md
@@ -17,8 +17,10 @@ Claude Code session (orchestrator)
         │ hooks (.claude/settings.json → .claude/hooks/emit.sh)
         ▼
 server/event_server.py :4000 → data/events.sqlite
-  ├─ GET /sessions, /events, /sessions/<id>/graph
-  └─ GET /stream   (Server-Sent Events, live)    → web/ dashboard :5173
+  ├─ /sessions, /events, /sessions/<id>/graph, /sessions/<id>/metrics
+  ├─ /stream   (Server-Sent Events, live)
+  └─ /workflows, /runs  (server/workflows.py)   ⇄  web/ dashboard :5173
+                                                   Graph · Metrics · Workflows
 ```
 
 ## Setup
@@ -91,7 +93,7 @@ python3 server/replay.py play fixtures/my-run.jsonl --speed 5
 
 | Node kind | Fields |
 |---|---|
-| agent | `label` (orchestrator or agent type), `status` (idle, running, waiting, done), `tool_calls` |
+| agent | `label` (orchestrator or agent type), `status` (idle, running, waiting for approval, done), `tool_calls` |
 | tool | `label`, `calls`, `errors`, `denied`, `total_ms`, `status`, `last_input` |
 
 Edges are `delegates` (orchestrator → subagent) and `uses` (agent → tool, with `count`).
@@ -118,14 +120,43 @@ python3 server/replay.py play fixtures/sample-session.jsonl --speed 5   # termin
 
 The page keeps one SSE connection to `/stream` and refetches the graph
 (debounced) on every event of the selected session. Point it at another server
-with `VITE_EVENT_SERVER=http://host:port npm run dev`. In the Claude desktop app,
-`.claude/launch.json` has `dashboard` and `event-server` entries for the preview pane.
+with `VITE_EVENT_SERVER=http://host:port npm run dev` (and start the server with
+`DASHBOARD_ORIGINS=http://host:port` so it accepts that origin). In the Claude
+desktop app, `.claude/launch.json` has `dashboard` and `event-server` entries for
+the preview pane.
 
-## Next phases
+### Metrics tab
 
-3. ~~Dashboard~~ done, see above.
-4. Metrics: time per agent, tool counts, failures, estimated tokens.
-5. Workflow builder: design a graph on the canvas and run it through `claude -p`.
+Per session: duration, tool calls and failures, total tokens, and Claude Code's
+own API-equivalent cost estimate (not billed on a Pro plan, but a good gauge of
+how much usage a run takes). Per agent: model, wall time, tool calls and real
+token usage (fresh input, output, cache read/write) read from the transcripts
+the hook payloads point to (`/sessions/<id>/metrics`). Hover a bar for details.
+
+A full weekly brief (Sonnet orchestrator, 5 subagent runs) took ~5 minutes and
+~1M tokens, two thirds of them in the orchestrator: pick a Haiku orchestrator for
+routine workflows.
+
+### Workflows tab
+
+Design a workflow as a graph of steps, each done by one of the subagents in
+`.claude/agents/`. Drag from a step's right handle to another step to make it
+wait; steps without a path between them may run in parallel. Workflows are saved
+as JSON in `workflows/` (two examples included: `weekly-brief`, `price-snapshot`).
+
+**Run** saves the workflow, compiles it into an orchestrator prompt and starts
+`claude -p --model <orchestrator> --permission-mode acceptEdits --session-id <id>`
+on your Claude login, then opens that session's live graph. One run at a time;
+output goes to `data/runs/<id>.log`.
+
+Because the server can launch Claude, writes (`POST`, `PUT`) are only accepted
+from local tools (no `Origin` header) or the dashboard origin, with a localhost
+`Host` header, and only the dashboard may read responses cross-origin.
+
+## Next ideas
+
+- Schedule the data refresh (`xm_fetch.py --preset core --days 10`) daily.
+- Workflow templates per question type, and a "compare two runs" metrics view.
 
 ## Data source
 

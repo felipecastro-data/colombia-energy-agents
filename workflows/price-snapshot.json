@@ -1,0 +1,28 @@
+{
+  "name": "price-snapshot",
+  "title": "Spot price snapshot (cheap)",
+  "model": "haiku",
+  "steps": [
+    {
+      "id": "prices",
+      "agent": "analyst",
+      "instruction": "Daily average, min and max spot price for the last 5 complete days, and the hour of day with the highest average price over that period.",
+      "depends_on": [],
+      "position": { "x": 0, "y": 40 }
+    },
+    {
+      "id": "hydro",
+      "agent": "analyst",
+      "instruction": "Hydro share of generation for the last 5 complete days, and the latest reservoir level.",
+      "depends_on": [],
+      "position": { "x": 0, "y": 200 }
+    },
+    {
+      "id": "brief",
+      "agent": "reporter",
+      "instruction": "Write a short snapshot combining both analyses. Title it 'Spot price snapshot'.",
+      "depends_on": ["prices", "hydro"],
+      "position": { "x": 300, "y": 120 }
+    }
+  ]
+}
