@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "PATH=\"$HOME/.local/node/bin:$PATH\" npm --prefix web run dev"],
+      "port": 5173
+    },
+    {
+      "name": "event-server",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["server/event_server.py"],
+      "port": 4000
+    }
+  ]
+}

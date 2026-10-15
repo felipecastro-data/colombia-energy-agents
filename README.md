@@ -18,7 +18,7 @@ Claude Code session (orchestrator)
         ▼
 server/event_server.py :4000 → data/events.sqlite
   ├─ GET /sessions, /events, /sessions/<id>/graph
-  └─ GET /stream   (Server-Sent Events, live)    → dashboard (next phase)
+  └─ GET /stream   (Server-Sent Events, live)    → web/ dashboard :5173
 ```
 
 ## Setup
@@ -96,9 +96,34 @@ python3 server/replay.py play fixtures/my-run.jsonl --speed 5
 
 Edges are `delegates` (orchestrator → subagent) and `uses` (agent → tool, with `count`).
 
+## Dashboard
+
+`web/` is a live node-graph view of the agent sessions (Vite + React +
+React Flow + Tailwind). Needs Node 20+.
+
+```bash
+python3 server/event_server.py           # terminal 1
+cd web && npm install && npm run dev     # terminal 2 → http://localhost:5173
+python3 server/replay.py play fixtures/sample-session.jsonl --speed 5   # terminal 3
+```
+
+- **Left:** sessions, newest first. With *follow new* on, a session that starts
+  while the page is open is selected automatically, so a replay draws itself.
+- **Center:** orchestrator → subagents (`delegates`) → tools (`uses`, with call
+  counts), laid out left to right. Running nodes pulse; colours show
+  idle / running / waiting / done / error / denied.
+- **Right:** click a node for its counts, durations, last tool input and the raw
+  payload of its latest event.
+- **Bottom:** the session's event log, auto-scrolling; click a row to inspect its node.
+
+The page keeps one SSE connection to `/stream` and refetches the graph
+(debounced) on every event of the selected session. Point it at another server
+with `VITE_EVENT_SERVER=http://host:port npm run dev`. In the Claude desktop app,
+`.claude/launch.json` has `dashboard` and `event-server` entries for the preview pane.
+
 ## Next phases
 
-3. Dashboard: Vite + React + React Flow, reading `/sessions`, `/graph` and `/stream`.
+3. ~~Dashboard~~ done, see above.
 4. Metrics: time per agent, tool counts, failures, estimated tokens.
 5. Workflow builder: design a graph on the canvas and run it through `claude -p`.
 
