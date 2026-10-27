@@ -36,6 +36,7 @@ ENDPOINTS = {
     "MonthlyEntities": "monthly",
 }
 MAX_DAYS = 31
+RECHECK_DAYS = 3  # XM revises its newest days, so --catch-up re-fetches them
 
 # (metric_id, entity) pairs fetched together.
 PRESETS = {
@@ -274,6 +275,10 @@ def main():
     p.add_argument("--start", type=date.fromisoformat)
     p.add_argument("--end", type=date.fromisoformat)
     p.add_argument("--days", type=int, default=30, help="if no --start: fetch the last N days")
+    p.add_argument("--catch-up", action="store_true",
+                   help="per metric, resume from its last loaded day (re-fetching the newest "
+                        f"{RECHECK_DAYS} days, which may have been preliminary); --days applies "
+                        "only to metrics with no data yet")
     p.add_argument("--catalog", action="store_true")
     p.add_argument("--resources", action="store_true")
     p.add_argument("--list-presets", action="store_true")
@@ -290,7 +295,7 @@ def main():
     if args.resources:
         refresh_resources(con)
 
-    pairs = PRESETS[args.preset] if args.preset else []
+    pairs = list(PRESETS[args.preset]) if args.preset else []
     if args.metric:
         pairs.append((args.metric, args.entity))
     if not pairs:
@@ -305,7 +310,15 @@ def main():
         if con.execute("SELECT count(*) FROM resources").fetchone()[0] == 0:
             refresh_resources(con)
     for metric_id, entity in pairs:
-        fetch_metric(con, metric_id, entity, start, end)
+        metric_start = start
+        if args.catch_up and not args.start:
+            last = con.execute(
+                "SELECT max(date) FROM observations WHERE metric_id = ? AND entity = ?",
+                [metric_id, entity],
+            ).fetchone()[0]
+            if last:
+                metric_start = min(last - timedelta(days=RECHECK_DAYS - 1), end)
+        fetch_metric(con, metric_id, entity, metric_start, end)
 
 
 if __name__ == "__main__":

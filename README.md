@@ -67,6 +67,27 @@ Headless runs work too, and are what the future "Run" button will call:
 claude -p --model haiku "Use the analyst subagent to compare this week's average spot price with last week's."
 ```
 
+## Daily data refresh (automatic, no AI)
+
+A macOS launchd job runs `scripts/refresh_daily.sh` once a day: at 10:00, or as
+soon as the Mac is on or awakes if it was off or asleep at 10:00. It runs
+`xm_fetch.py --preset core --catch-up`, which resumes each metric from its last
+loaded day (re-fetching the newest 3 days, which XM may revise), so gaps from
+days the Mac was off are filled. Failed runs (e.g. no network yet) retry every
+30 minutes. It uses no Claude usage.
+
+```bash
+sh scripts/install_refresh_schedule.sh             # install / update
+sh scripts/install_refresh_schedule.sh uninstall   # remove
+FORCE=1 sh scripts/refresh_daily.sh                # run now, even before 10:00
+```
+
+Logs: `data/logs/refresh-YYYY-MM-DD.log` (last 30 kept) and
+`~/Library/Logs/energy-market-refresh.log` (launchd's own output).
+
+Keep the project outside `~/Documents`, `~/Desktop` and `~/Downloads`: macOS
+blocks background jobs from those folders ("Operation not permitted").
+
 ## Record once, replay for free
 
 Build the dashboard against replays instead of live runs, so UI work uses no
@@ -155,7 +176,7 @@ from local tools (no `Origin` header) or the dashboard origin, with a localhost
 
 ## Next ideas
 
-- Schedule the data refresh (`xm_fetch.py --preset core --days 10`) daily.
+- An always-on Google Apps Script dashboard with an "Ask" queue answered by the Mac.
 - Workflow templates per question type, and a "compare two runs" metrics view.
 
 ## Data source
