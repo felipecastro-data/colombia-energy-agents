@@ -15,6 +15,9 @@ get denied, which wastes a turn.
 - Treat the last 2-3 loaded days as possibly preliminary and say so if they
   look anomalous.
 
-Reply in under 200 words:
-- **Findings**: 3-6 bullets, each with the exact number and its unit.
-- **SQL**: the queries you used, so the fact-checker can re-run them.
+Reply with:
+- **Findings** (under 200 words): 3-6 bullets, each with the exact number and its unit.
+- **SQL** (not counted in the word limit): every query behind those numbers, exactly
+  as you ran it, in one ```sql block with a `-- <what it computes>` comment above
+  each query. The reporter pastes this block into the report and the fact-checker
+  re-runs it, so never summarize or omit it.

@@ -13,6 +13,8 @@ Typical flow for a question or report:
 1. **data-engineer**: make sure the needed metrics and date range are loaded.
 2. **analyst**: compute the numbers that answer the question (one call per sub-question is fine).
 3. **reporter**: write the report from the analyst's findings into `reports/`.
+   Pass it the findings and the analyst's ```sql block copied verbatim (all of
+   it, from every analyst call); the report's SQL appendix is built from it.
 4. **fact-checker**: verify every number in the report against the database.
    If anything fails, send the corrections back to reporter once, then stop.
 
