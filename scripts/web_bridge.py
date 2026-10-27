@@ -1,0 +1,211 @@
+"""Bridge between the Google Apps Script dashboard and the agent team on this Mac.
+
+launchd runs `poll` every minute (scripts/launchd.sh install bridge). Each poll
+sends a heartbeat, picks up the oldest queued question, runs the agent team with
+`claude -p` (your Claude login, no API key), and posts the answer and report back.
+
+    .venv/bin/python scripts/web_bridge.py pair --api-url <mac-api web app URL>
+    .venv/bin/python scripts/web_bridge.py poll
+    .venv/bin/python scripts/web_bridge.py push-reports
+    .venv/bin/python scripts/web_bridge.py status
+    .venv/bin/python scripts/web_bridge.py set-claude-token   # once: lets launchd jobs run Claude
+
+Config (with the pairing token) lives in data/web_bridge.json, which is git-ignored.
+"""
+
+import argparse
+import fcntl
+import getpass
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = ROOT / "data" / "web_bridge.json"
+LOCK = ROOT / "data" / ".web_bridge.lock"
+TOKEN_FILE = ROOT / "data" / ".claude_token"  # from `claude setup-token`
+LOG = ROOT / "data" / "logs" / "web_bridge.log"
+REPORTS = ROOT / "reports"
+MODELS = {"quick": "haiku", "thorough": "sonnet"}
+RUN_TIMEOUT = 20 * 60
+
+PROMPT = """A question arrived from the web dashboard. Answer it with the team flow in
+CLAUDE.md (data-engineer only if data is missing, then analyst, reporter, fact-checker),
+writing the report to reports/.
+
+Your final reply is shown in the dashboard: at most 120 words of Markdown that answer
+the question directly with the key numbers. Do not mention file paths.
+
+Question: {question}"""
+
+
+def log(msg):
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+
+
+def load_config():
+    if not CONFIG.exists():
+        sys.exit("not paired: run `web_bridge.py pair --api-url <url>` first")
+    return json.loads(CONFIG.read_text())
+
+
+def api(cfg, action, retries=4, **fields):
+    """POST to the Apps Script web app (it answers with a redirect that urllib follows).
+    Apps Script returns occasional transient 5xx errors, so retry with backoff."""
+    body = json.dumps({"action": action, "token": cfg["token"], **fields}).encode()
+    for attempt in range(retries):
+        req = urllib.request.Request(cfg["api_url"], data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read())
+            break
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            is_client_error = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
+            if is_client_error or attempt == retries - 1:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    if not data.get("ok"):
+        raise RuntimeError(f"{action}: {data.get('error')}")
+    return data
+
+
+def cmd_pair(args):
+    cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    cfg.update(api_url=args.api_url, token=cfg.get("token") or secrets.token_urlsafe(32))
+    api(cfg, "register")
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(cfg, indent=2))
+    os.chmod(CONFIG, 0o600)
+    print("paired: this Mac now answers questions from the dashboard")
+
+
+def latest_report(since):
+    fresh = [p for p in REPORTS.glob("*.md") if p.stat().st_mtime >= since]
+    return max(fresh, key=lambda p: p.stat().st_mtime) if fresh else None
+
+
+def claude_bin():
+    found = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+    if not Path(found).exists():
+        raise RuntimeError("claude CLI not found")
+    return found
+
+
+def claude_env():
+    """Environment for headless claude: the long-lived token from `claude setup-token`
+    (saved by `web_bridge.py set-claude-token`), without settings inherited from any
+    Claude session this script may have been started from."""
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("CLAUDE") or k == "ANTHROPIC_BASE_URL")}
+    if TOKEN_FILE.exists():
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = TOKEN_FILE.read_text().strip()
+    return env
+
+
+def cmd_set_claude_token(_args):
+    print("Run `claude setup-token` in Terminal, approve in the browser, then paste the token here.")
+    token = getpass.getpass("Token (hidden): ").strip()
+    if not token:
+        sys.exit("no token entered")
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_text(token + "\n")
+    os.chmod(TOKEN_FILE, 0o600)
+    proc = subprocess.run([claude_bin(), "-p", "Reply with just: ok", "--model", "haiku",
+                           "--output-format", "json"], env=claude_env(), capture_output=True,
+                          text=True, timeout=120, stdin=subprocess.DEVNULL)
+    result = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+    if proc.returncode or result.get("is_error"):
+        TOKEN_FILE.unlink()
+        sys.exit(f"token did not work: {result.get('result') or proc.stderr.strip()[-200:]}")
+    print("saved: background jobs can now run Claude on your plan")
+
+
+def answer(cfg, q):
+    model = MODELS.get(q.get("mode"), "haiku")
+    session_id = str(uuid.uuid4())
+    log(f"question {q['id']} ({model}): {q['question'][:80]}")
+    api(cfg, "start", id=q["id"])
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            [claude_bin(), "-p", PROMPT.format(question=q["question"]),
+             "--model", model, "--permission-mode", "acceptEdits",
+             "--session-id", session_id, "--output-format", "json"],
+            cwd=ROOT, capture_output=True, text=True, timeout=RUN_TIMEOUT,
+            stdin=subprocess.DEVNULL, env=claude_env(),
+        )
+        result = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+        if proc.returncode != 0 or result.get("is_error"):
+            raise RuntimeError(result.get("result") or proc.stderr.strip()[-500:] or "claude failed")
+        report = latest_report(started)
+        api(cfg, "answer", id=q["id"], status="done", answer=result.get("result", ""),
+            report_name=report.stem if report else "",
+            report_markdown=report.read_text() if report else "",
+            cost_usd=round(result.get("total_cost_usd") or 0, 4),
+            duration_s=round(time.time() - started), session_id=session_id)
+        log(f"question {q['id']} answered in {time.time() - started:.0f}s")
+    except Exception as exc:  # report every failure back to the dashboard
+        log(f"question {q['id']} failed: {exc}")
+        api(cfg, "answer", id=q["id"], status="failed", error=str(exc)[:500],
+            duration_s=round(time.time() - started), session_id=session_id)
+
+
+def cmd_poll(_args):
+    cfg = load_config()
+    try:
+        queued = api(cfg, "poll")["queued"]  # also the heartbeat
+    except Exception as exc:
+        log(f"poll failed: {exc}")
+        raise
+    if not queued:
+        return
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # a previous poll is still answering; the next one continues the queue
+        answer(cfg, queued[0])
+
+
+def cmd_push_reports(_args):
+    cfg = load_config()
+    for path in sorted(REPORTS.glob("*.md")):
+        api(cfg, "push_report", name=path.stem, markdown=path.read_text())
+        print(f"pushed {path.stem}")
+
+
+def cmd_status(_args):
+    cfg = load_config()
+    print(f"api: {cfg['api_url'][:60]}…")
+    print(f"queued: {len(api(cfg, 'poll')['queued'])}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pair = sub.add_parser("pair")
+    pair.add_argument("--api-url", required=True)
+    pair.set_defaults(fn=cmd_pair)
+    sub.add_parser("poll").set_defaults(fn=cmd_poll)
+    sub.add_parser("push-reports").set_defaults(fn=cmd_push_reports)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("set-claude-token").set_defaults(fn=cmd_set_claude_token)
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

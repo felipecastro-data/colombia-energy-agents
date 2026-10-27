@@ -1,5 +1,5 @@
 #!/bin/sh
-# Daily XM data refresh, run by launchd (see scripts/install_refresh_schedule.sh).
+# Daily XM data refresh, run by launchd (see scripts/launchd.sh).
 #
 # launchd calls this at login, at 10:00, and every 30 minutes. It does the work
 # at most once a day, and not before 10:00, so the effect is: "every day at

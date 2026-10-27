@@ -77,8 +77,9 @@ days the Mac was off are filled. Failed runs (e.g. no network yet) retry every
 30 minutes. It uses no Claude usage.
 
 ```bash
-sh scripts/install_refresh_schedule.sh             # install / update
-sh scripts/install_refresh_schedule.sh uninstall   # remove
+sh scripts/launchd.sh install refresh              # install / update
+sh scripts/launchd.sh uninstall refresh            # remove
+sh scripts/launchd.sh status
 FORCE=1 sh scripts/refresh_daily.sh                # run now, even before 10:00
 ```
 
@@ -174,9 +175,54 @@ Because the server can launch Claude, writes (`POST`, `PUT`) are only accepted
 from local tools (no `Origin` header) or the dashboard origin, with a localhost
 `Host` header, and only the dashboard may read responses cross-origin.
 
+## Web dashboard (Google Apps Script, always on)
+
+`apps_script/` is a Google Apps Script web app bound to a Google Sheet. It is
+available from any device, even with the Mac off:
+
+- **Market dashboard:** spot price (with daily min–max band), generation mix,
+  reservoir level and hydro inflows vs. the historical mean, plus a data table.
+- **Its own data refresh:** a daily 06:00 (Bogotá) trigger fetches the last 10
+  days from XM and aggregates them to one row per day in the `daily` sheet
+  (`Xm.js`; checked against the Mac's DuckDB by `apps_script/test/xm_test.js`).
+- **Ask the agent team:** questions go to the `questions` sheet. The Mac
+  (`scripts/web_bridge.py`, polled every minute by launchd) picks them up, runs
+  the agents with `claude -p` (*Quick* = Haiku orchestrator, *Thorough* = Sonnet)
+  and posts the answer and report back. While the Mac is off or asleep,
+  questions wait in the queue; the header shows whether the Mac is online.
+
+```
+phone / browser ──▶ dashboard web app (only you) ──▶ Google Sheet ◀── daily XM refresh
+                                                       ▲   │
+               Mac: web_bridge.py ──▶ mac-api web app ─┘   └─ queued questions
+                    └─▶ claude -p ─▶ agent team ─▶ answer + report
+```
+
+The same code is deployed twice: `dashboard` (access: only you) and `mac-api`
+(access: anyone, but every call needs the token the Mac registered when paired,
+and it can only read queued questions and write answers, never queue them).
+
+```bash
+sh apps_script/deploy.sh                            # create (first time) or update both deployments
+.venv/bin/python apps_script/test/preview.py        # preview the page locally with DuckDB data
+.venv/bin/python scripts/web_bridge.py pair --api-url "<mac-api URL from data/web_app.json>"
+claude setup-token                                  # long-lived sign-in for background jobs
+.venv/bin/python scripts/web_bridge.py set-claude-token   # paste it at the hidden prompt
+sh scripts/launchd.sh install bridge                # answer dashboard questions automatically
+```
+
+Background jobs can't use the desktop app's sign-in, and the terminal CLI's own
+login expires, so the bridge (and the local Workflows *Run* button) use the
+token from `claude setup-token`, stored in `data/.claude_token` (owner-only,
+git-ignored). It runs on your Claude plan, not an API key.
+
+First run: open the dashboard URL (in `data/web_app.json`) signed in to Google
+and approve the permissions; the first load creates the sheets and loads 120
+days of XM data. To pair a different Mac, click *Unpair* in Apps Script
+(`unpairMac`) and pair again.
+
 ## Next ideas
 
-- An always-on Google Apps Script dashboard with an "Ask" queue answered by the Mac.
 - Workflow templates per question type, and a "compare two runs" metrics view.
 
 ## Data source

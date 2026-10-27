@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Colombia Energy</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.8/purify.min.js"></script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #020617;
+    --surface: #0f172a;
+    --surface-2: #1e293b;
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --text-2: #94a3b8;
+    --muted: #64748b;
+    --accent: #38bdf8;
+    /* Categorical slots 1-4 (dark steps), validated on --surface: hydro, thermal, solar, other */
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --reference: #64748b;
+    /* Status (reserved, always with icon + label) */
+    --good: #0ca30c;
+    --critical: #d03b3b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, textarea, select { font: inherit; color: inherit; }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .sub { color: var(--text-2); font-size: 12px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--good); }
+  .spacer { flex: 1; }
+  .chips { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+  .chips button { border: 0; background: none; padding: 4px 10px; border-radius: 6px; cursor: pointer; color: var(--text-2); }
+  .chips button[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  @media (max-width: 980px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 700px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; min-width: 0; }
+  .tile .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .tile .value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .note { color: var(--text-2); font-size: 12px; }
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 700px) { .charts { grid-template-columns: minmax(0, 1fr); } }
+  .chart h2 { font-size: 13px; margin: 0; font-weight: 600; }
+  .chart .cap { color: var(--muted); font-size: 12px; margin: 2px 0 8px; }
+  .chart .canvas { position: relative; height: 220px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .legend i.line { height: 2px; border-radius: 0; vertical-align: 3px; }
+  .legend i.dash { height: 0; border-top: 2px dashed var(--reference); background: none; vertical-align: 3px; }
+  details.table { margin-top: 12px; }
+  details.table summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
+  .tablewrap { overflow-x: auto; margin-top: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  .prelim { color: var(--muted); font-style: italic; }
+  /* Ask panel */
+  .ask h2 { font-size: 14px; margin: 0 0 4px; }
+  .ask textarea { width: 100%; min-height: 84px; resize: vertical; background: var(--bg); border: 1px solid var(--surface-2);
+    border-radius: 8px; padding: 8px; outline: none; }
+  .ask textarea:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--surface-2); background: var(--surface-2); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .btn.primary { background: #0369a1; border-color: #0369a1; color: #fff; font-weight: 600; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .err { color: #fca5a5; font-size: 12px; margin-top: 6px; }
+  .qlist { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+  .q { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); }
+  .q .text { font-weight: 600; }
+  .q .meta { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .status { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; color: var(--text-2); }
+  .status.done { color: #86efac; }
+  .status.failed { color: #fca5a5; }
+  .answer { margin-top: 8px; color: var(--text); font-size: 13px; }
+  .md p { margin: 6px 0; } .md ul { margin: 6px 0; padding-left: 18px; }
+  .md table { margin: 8px 0; } .md th, .md td { text-align: left; }
+  .md h1 { font-size: 18px; } .md h2 { font-size: 15px; }
+  .link { background: none; border: 0; color: var(--accent); padding: 0; cursor: pointer; font-size: 12px; }
+  dialog { background: var(--surface); color: var(--text); border: 1px solid var(--surface-2); border-radius: 12px;
+    width: min(760px, calc(100vw - 32px)); max-height: 85vh; padding: 0; }
+  dialog::backdrop { background: rgba(2, 6, 23, .7); }
+  dialog .head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  dialog .body { padding: 6px 18px 18px; overflow-y: auto; max-height: calc(85vh - 50px); }
+  .center { padding: 48px 16px; text-align: center; color: var(--text-2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Colombia Energy Market</h1>
+      <div class="sub" id="updated">Loading…</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="mac"><span class="dot"></span><span>Mac: checking…</span></span>
+    <div class="chips" role="group" aria-label="Time range">
+      <button data-days="30" aria-pressed="false">30 days</button>
+      <button data-days="90" aria-pressed="true">90 days</button>
+      <button data-days="0" aria-pressed="false">All</button>
+    </div>
+  </header>
+
+  <div id="app"><div class="center">Loading dashboard…</div></div>
+</div>
+
+<dialog id="report">
+  <div class="head"><strong id="report-title"></strong><button class="btn" onclick="this.closest('dialog').close()">Close</button></div>
+  <div class="body md" id="report-body"></div>
+</dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const rpc = (fn, ...args) => new Promise((resolve, reject) =>
+  google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](...args));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const md = (s) => DOMPurify.sanitize(marked.parse(String(s || '')));
+const fmt = (n, d = 0) => (n === null || n === undefined || n === '' ? '–'
+  : Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const ago = (iso) => {
+  if (!iso) return 'never';
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 90) return Math.max(1, Math.round(s)) + 's ago';
+  if (s < 5400) return Math.round(s / 60) + ' min ago';
+  if (s < 129600) return Math.round(s / 3600) + ' h ago';
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+};
+const shortDate = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+let state = { data: null, days: 90, charts: {}, poll: null };
+
+// ---- data ------------------------------------------------------------------
+
+/** Latest day whose demand looks complete (XM's newest days can be partial). */
+function latestComplete(rows) {
+  const dem = rows.map((r) => r.demand_gwh).filter((x) => x > 0).sort((a, b) => a - b);
+  const median = dem[Math.floor(dem.length / 2)] || 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].price_avg !== null && rows[i].demand_gwh >= 0.85 * median) return i;
+  }
+  return rows.length - 1;
+}
+
+function windowed() {
+  const all = state.data.daily.filter((r) => r.price_avg !== null || r.reservoir_pct !== null);
+  return state.days ? all.slice(-state.days) : all;
+}
+
+// ---- rendering -------------------------------------------------------------
+
+function renderShell() {
+  $('#app').innerHTML = `
+    <div class="layout">
+      <main>
+        <div class="tiles" id="tiles"></div>
+        <div class="charts">
+          ${chartCard('price', 'Spot price', 'Daily average, band shows the day’s min–max hour · COP/kWh')}
+          ${chartCard('mix', 'Generation mix', 'Energy generated per day by plant type · GWh',
+            [['Hydro', '--series-1'], ['Thermal', '--series-2'], ['Solar', '--series-3'], ['Other (wind, cogeneration)', '--series-4']])}
+          ${chartCard('reservoir', 'Reservoir level', 'Useful volume of the hydro reservoirs · % of capacity')}
+          ${chartCard('inflows', 'Hydro inflows', 'Water reaching the reservoirs vs. the historical mean · GWh/day',
+            [['Inflows', '--series-1', 'line'], ['Historical mean', '--reference', 'dash']])}
+        </div>
+        <details class="table"><summary>Show data table</summary><div class="tablewrap" id="table"></div></details>
+      </main>
+      <aside class="card ask">
+        <h2>Ask the agent team</h2>
+        <div class="sub">Your Mac's agents (data engineer, analyst, reporter, fact-checker) answer and write a report.</div>
+        <textarea id="q" maxlength="1000" placeholder="e.g. Why did the spot price rise last week?"></textarea>
+        <div class="row">
+          <div class="chips" role="group" aria-label="Answer mode" id="mode">
+            <button data-mode="quick" aria-pressed="true" title="Haiku orchestrator: cheaper, faster">Quick</button>
+            <button data-mode="thorough" aria-pressed="false" title="Sonnet orchestrator: deeper, uses more of your plan">Thorough</button>
+          </div>
+          <div class="spacer"></div>
+          <button class="btn primary" id="ask">Ask</button>
+        </div>
+        <div class="hint" id="ask-hint"></div>
+        <div class="err" id="ask-err"></div>
+        <ul class="qlist" id="qlist"></ul>
+      </aside>
+    </div>`;
+
+  $('#ask').onclick = submitQuestion;
+  $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submitQuestion(); });
+  $('#mode').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $('#mode').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  };
+}
+
+function chartCard(id, title, caption, legend) {
+  const items = legend ? `<div class="legend">${legend.map(([name, color, kind]) =>
+    `<span><i class="${kind || ''}" style="background:var(${color})"></i>${name}</span>`).join('')}</div>` : '';
+  return `<section class="card chart"><h2>${title}</h2><div class="cap">${caption}</div>${items}
+    <div class="canvas"><canvas id="c-${id}" role="img" aria-label="${title} chart"></canvas></div></section>`;
+}
+
+function renderTiles(rows) {
+  const i = latestComplete(rows);
+  const r = rows[i] || {};
+  const prev = rows.slice(Math.max(0, i - 7), i);
+  const avg = (k) => prev.length ? prev.reduce((a, x) => a + (x[k] || 0), 0) / prev.length : null;
+  const delta = (now, base, unit) => (now === null || base === null) ? '' :
+    `${now >= base ? '▲' : '▼'} ${fmt(Math.abs(now - base), 1)}${unit} vs prior 7-day avg`;
+  const genTotal = ['hydro_gwh', 'thermal_gwh', 'solar_gwh', 'wind_gwh', 'cogen_gwh', 'other_gwh']
+    .reduce((a, k) => a + (r[k] || 0), 0);
+  const hydroShare = genTotal ? (r.hydro_gwh / genTotal) * 100 : null;
+  const resDay = [...rows].reverse().find((x) => x.reservoir_pct !== null) || {};
+  const day = r.date ? shortDate(r.date) : '';
+  $('#tiles').innerHTML = [
+    ['Spot price · ' + day, fmt(r.price_avg, 0) + ' <span class="sub">COP/kWh</span>', delta(r.price_avg, avg('price_avg'), '')],
+    ['Demand · ' + day, fmt(r.demand_gwh, 1) + ' <span class="sub">GWh</span>', delta(r.demand_gwh, avg('demand_gwh'), ' GWh')],
+    ['Reservoirs · ' + (resDay.date ? shortDate(resDay.date) : ''), fmt(resDay.reservoir_pct, 1) + '<span class="sub">%</span>', 'of useful capacity'],
+    ['Hydro share · ' + day, fmt(hydroShare, 1) + '<span class="sub">%</span>', 'of generation that day'],
+  ].map(([label, value, note]) =>
+    `<div class="card tile"><div class="label">${label}</div><div class="value">${value}</div><div class="note">${note}</div></div>`).join('');
+}
+
+// Vertical crosshair at the hovered day.
+const crosshair = {
+  id: 'crosshair',
+  afterDatasetsDraw(chart) {
+    const a = chart.tooltip && chart.tooltip.getActiveElements();
+    if (!a || !a.length) return;
+    const x = a[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
+    ctx.save(); ctx.strokeStyle = css('--text-2'); ctx.globalAlpha = .35; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke(); ctx.restore();
+  },
+};
+
+function baseOptions(unit, opts = {}) {
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: css('--surface-2'), borderColor: css('--border'), borderWidth: 1,
+        titleColor: css('--text'), bodyColor: css('--text'), padding: 8, boxPadding: 4,
+        filter: (item) => item.dataset.label !== '_band',
+        callbacks: { label: (c) => ` ${c.dataset.label}: ${fmt(c.parsed.y, opts.digits ?? 1)} ${unit}` },
+      },
+    },
+    scales: {
+      x: { stacked: !!opts.stacked, grid: { display: false }, border: { color: css('--border') },
+           ticks: { color: css('--muted'), maxRotation: 0, autoSkipPadding: 16 } },
+      y: { stacked: !!opts.stacked, beginAtZero: !!opts.zero, grid: { color: css('--border') }, border: { display: false },
+           ticks: { color: css('--muted'), callback: (v) => fmt(v, 0) } },
+    },
+  };
+}
+
+function line(label, data, color, extra = {}) {
+  return Object.assign({ type: 'line', label, data, borderColor: color, backgroundColor: color, borderWidth: 2,
+    pointRadius: 0, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBorderColor: css('--surface'),
+    tension: .25, spanGaps: true }, extra);
+}
+
+function draw(id, config) {
+  if (state.charts[id]) state.charts[id].destroy();
+  state.charts[id] = new Chart($('#c-' + id), Object.assign({ plugins: [crosshair] }, config));
+}
+
+function renderCharts(rows) {
+  const labels = rows.map((r) => shortDate(r.date));
+  const col = (k) => rows.map((r) => r[k]);
+  const s1 = css('--series-1');
+
+  draw('price', { type: 'line', data: { labels, datasets: [
+    line('_band', col('price_max'), 'transparent', { pointHoverRadius: 0, fill: '+1', backgroundColor: s1 + '33' }),
+    line('_band', col('price_min'), 'transparent', { pointHoverRadius: 0 }),
+    line('Average', col('price_avg'), s1),
+  ] }, options: (() => { const o = baseOptions('COP/kWh', { digits: 0 });
+    o.plugins.tooltip.callbacks.afterBody = (items) => {
+      const r = rows[items[0].dataIndex];
+      return r.price_min === null ? '' : ` Range: ${fmt(r.price_min)}–${fmt(r.price_max)} COP/kWh`;
+    }; return o; })() });
+
+  const other = rows.map((r) => (r.wind_gwh || 0) + (r.cogen_gwh || 0) + (r.other_gwh || 0));
+  const bar = (label, data, color) => ({ type: 'bar', label, data, backgroundColor: color, borderColor: css('--surface'),
+    borderWidth: { top: 2 }, borderSkipped: 'start', borderRadius: 2, barPercentage: 1, categoryPercentage: .8 });
+  draw('mix', { type: 'bar', data: { labels, datasets: [
+    bar('Hydro', col('hydro_gwh'), css('--series-1')),
+    bar('Thermal', col('thermal_gwh'), css('--series-2')),
+    bar('Solar', col('solar_gwh'), css('--series-3')),
+    bar('Other', other, css('--series-4')),
+  ] }, options: baseOptions('GWh', { stacked: true, zero: true }) });
+
+  draw('reservoir', { type: 'line', data: { labels, datasets: [line('Reservoir level', col('reservoir_pct'), s1)] },
+    options: baseOptions('%') });
+
+  draw('inflows', { type: 'line', data: { labels, datasets: [
+    line('Inflows', col('inflows_gwh'), s1),
+    line('Historical mean', col('inflows_mean_gwh'), css('--reference'), { borderDash: [6, 4], pointHoverRadius: 0 }),
+  ] }, options: baseOptions('GWh', { zero: true }) });
+}
+
+function renderTable(rows) {
+  const last = latestComplete(rows);
+  const cols = [['date', 'Date'], ['price_avg', 'Price COP/kWh', 0], ['demand_gwh', 'Demand GWh', 1],
+    ['hydro_gwh', 'Hydro GWh', 1], ['thermal_gwh', 'Thermal GWh', 1], ['solar_gwh', 'Solar GWh', 1],
+    ['reservoir_pct', 'Reservoir %', 1], ['inflows_gwh', 'Inflows GWh', 1], ['co2_g_kwh', 'gCO₂e/kWh', 0]];
+  $('#table').innerHTML = `<table><thead><tr>${cols.map((c) => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${
+    rows.map((r, i) => `<tr class="${i > last ? 'prelim' : ''}">${cols.map(([k, , d]) =>
+      `<td>${k === 'date' ? r.date + (i > last ? ' (preliminary)' : '') : fmt(r[k], d)}</td>`).join('')}</tr>`).reverse().join('')
+  }</tbody></table>`;
+}
+
+function renderMac(mac) {
+  const online = mac.last_seen && Date.now() - new Date(mac.last_seen).getTime() < 3 * 60 * 1000;
+  const text = !mac.paired ? 'Mac not paired' : online ? 'Mac online' : 'Mac offline · seen ' + ago(mac.last_seen);
+  $('#mac').innerHTML = `<span class="dot ${online ? 'on' : ''}"></span><span>${online ? '✓ ' : ''}${text}</span>`;
+  const hint = $('#ask-hint');
+  if (hint) hint.textContent = !mac.paired ? 'Pair your Mac to get answers (see README).'
+    : online ? 'Your Mac picks up questions within about a minute. A quick answer takes 1–3 minutes.'
+    : 'Your Mac is off or asleep: questions wait in the queue and run when it is back.';
+  return online;
+}
+
+const STATUS = { queued: ['⏳', 'Queued'], running: ['⚙️', 'Working…'], done: ['✓', 'Answered'], failed: ['✕', 'Failed'] };
+
+function renderQuestions(qs) {
+  $('#qlist').innerHTML = qs.length ? qs.map((q) => {
+    const [icon, label] = STATUS[q.status] || ['•', q.status];
+    const meta = [q.mode === 'thorough' ? 'Thorough' : 'Quick', ago(q.asked_at),
+      q.duration_s ? fmt(q.duration_s) + 's' : '', q.cost_usd ? '≈$' + fmt(q.cost_usd, 2) + ' API-equiv.' : '']
+      .filter(Boolean).join(' · ');
+    return `<li class="q">
+      <div class="text">${esc(q.question)}</div>
+      <div class="meta"><span class="status ${q.status}">${icon} ${label}</span><span>${meta}</span></div>
+      ${q.answer ? `<div class="answer md">${md(q.answer)}</div>` : ''}
+      ${q.error ? `<div class="err">${esc(q.error)}</div>` : ''}
+      ${q.report_name ? `<button class="link" data-report="${esc(q.report_name)}">Open full report →</button>` : ''}
+    </li>`;
+  }).join('') : '<li class="hint">No questions yet.</li>';
+  $('#qlist').querySelectorAll('[data-report]').forEach((b) => (b.onclick = () => openReport(b.dataset.report)));
+}
+
+async function openReport(name) {
+  const dlg = $('#report');
+  $('#report-title').textContent = name;
+  $('#report-body').innerHTML = '<p class="hint">Loading…</p>';
+  dlg.showModal();
+  try {
+    const r = await rpc('getReport', name);
+    $('#report-body').innerHTML = r ? md(r.markdown) : '<p class="err">Report not found.</p>';
+  } catch (e) {
+    $('#report-body').innerHTML = `<p class="err">${esc(e.message || e)}</p>`;
+  }
+}
+
+function render() {
+  const rows = windowed();
+  renderTiles(rows);
+  renderCharts(rows);
+  renderTable(rows);
+}
+
+// ---- actions ---------------------------------------------------------------
+
+async function submitQuestion() {
+  const text = $('#q').value.trim();
+  const mode = $('#mode [aria-pressed="true"]').dataset.mode;
+  $('#ask-err').textContent = '';
+  if (!text) return;
+  $('#ask').disabled = true;
+  try {
+    await rpc('ask', text, mode);
+    $('#q').value = '';
+    await refreshQuestions();
+  } catch (e) {
+    $('#ask-err').textContent = e.message || String(e);
+  } finally {
+    $('#ask').disabled = false;
+  }
+}
+
+async function refreshQuestions() {
+  const r = await rpc('getQuestions');
+  renderMac(r.mac);
+  renderQuestions(r.questions);
+  const busy = r.questions.some((q) => q.status === 'queued' || q.status === 'running');
+  clearTimeout(state.poll);
+  state.poll = setTimeout(() => refreshQuestions().catch(() => {}), busy ? 15000 : 60000);
+}
+
+document.querySelector('header .chips').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b || !state.data) return;
+  state.days = Number(b.dataset.days);
+  document.querySelectorAll('header .chips button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  render();
+};
+
+async function load() {
+  let data = await rpc('getDashboard');
+  if (data.needs_setup) {
+    $('#app').innerHTML = '<div class="center">First run: creating the sheet and loading 120 days of XM data (about a minute)…</div>';
+    await rpc('runSetup');
+    data = await rpc('getDashboard');
+  }
+  state.data = data;
+  $('#updated').textContent = `XM public data · refreshed ${ago(data.last_refresh)} · ${data.daily.length} days stored`;
+  renderShell();
+  renderMac(data.mac);
+  renderQuestions(data.questions);
+  render();
+  refreshQuestions().catch(() => {});
+}
+
+load().catch((e) => { $('#app').innerHTML = `<div class="center err">${esc(e.message || e)}</div>`; });
+</script>
+</body>
+</html>

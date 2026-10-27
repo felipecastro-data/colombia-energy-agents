@@ -1,0 +1,4 @@
+apps_script/test/**
+apps_script/deploy.sh
+**/*.md
+**/*.py

@@ -19,6 +19,7 @@ It runs on the user's Claude login (Pro plan), never an API key.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = ROOT / "workflows"
 AGENTS_DIR = ROOT / ".claude" / "agents"
 RUNS_DIR = ROOT / "data" / "runs"
+TOKEN_FILE = ROOT / "data" / ".claude_token"  # from `claude setup-token`
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MODELS = ("haiku", "sonnet", "opus")
@@ -163,6 +165,16 @@ def compile_prompt(wf, order):
     return "\n".join(lines)
 
 
+def claude_env():
+    """Use the long-lived `claude setup-token` token when one is saved (see
+    scripts/web_bridge.py set-claude-token), else the CLI's own login."""
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("CLAUDE") or k == "ANTHROPIC_BASE_URL")}
+    if TOKEN_FILE.exists():
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = TOKEN_FILE.read_text().strip()
+    return env
+
+
 def claude_executable():
     found = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
     if not Path(found).exists():
@@ -195,6 +207,7 @@ class Runner:
                  "--permission-mode", "acceptEdits",
                  "--session-id", session_id],
                 cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                env=claude_env(),
             )
             log.close()  # the child keeps its own handle
             self.procs[run_id] = proc
