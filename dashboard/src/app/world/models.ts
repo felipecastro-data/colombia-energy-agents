@@ -96,7 +96,7 @@ const ANCHORS: Record<NodeKey, [number, number, number, Facility["side"], number
   thermal: [3.6, 12.2, -21.6, "top", 8.2],
   solar: [-18, 3.0, 0, "top", 3.0],
   wind: [-24, 2.5, 12, "left", 6.2],
-  cogen: [-5.5, 2.6, 23.5, "left", 7.4],
+  cogen: [-5.5, 2.6, 23.5, "left", 8.2],
   grid: [23.5, 3.2, -5.5, "right", 10.6],
   city: [18, 9.8, -18, "top", 9.8],
 };
@@ -452,21 +452,72 @@ export function hydro(x: number, z: number): Facility & { setReservoir(pct: numb
 
 // ---- thermal -------------------------------------------------------------------------
 
-function coolingTower(kit: Kit, x: number, z: number, r: number, h: number) {
+/** Vertical ribs for the cooling-tower shells (colour and bump). */
+const ribTex = canvasTexture(256, 8, (ctx) => {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 256, 8);
+  ctx.fillStyle = "#aeb4bb";
+  for (let i = 0; i < 32; i++) ctx.fillRect(i * 8, 0, 2, 8);
+});
+ribTex.wrapS = THREE.RepeatWrapping;
+ribTex.repeat.set(2, 1);
+const towerMat = new THREE.MeshStandardMaterial({
+  color: 0xd3d7dd, roughness: 0.72, map: ribTex, bumpMap: ribTex, bumpScale: 1.2, side: THREE.DoubleSide,
+});
+
+/**
+ * Hyperboloid cooling tower with a ribbed shell raised on X-braced legs. Returns the
+ * point its steam rises from.
+ */
+function coolingTower(kit: Kit, x: number, z: number, rb: number, h: number) {
+  const legs = 0.6;
+  const rw = rb * 0.66;
+  const rt = rb * 0.75;
+  const yw = 0.72 * h;
+  const cb = (rb / rw) ** 2 - 1;
+  const ct = (rt / rw) ** 2 - 1;
+  const rAt = (y: number) => {
+    const k = y < yw ? (y - yw) / (yw - legs) : (y - yw) / (h - yw);
+    return rw * Math.sqrt(1 + k * k * (y < yw ? cb : ct));
+  };
   const pts: THREE.Vector2[] = [];
-  for (let i = 0; i <= 16; i++) {
-    const y = (i / 16) * h;
-    const k = (y - 0.68 * h) / (0.42 * h);
-    pts.push(new THREE.Vector2(r * 0.62 * Math.sqrt(1 + k * k * 1.7), y));
+  for (let i = 0; i <= 24; i++) {
+    const y = legs + (i / 24) * (h - legs);
+    pts.push(new THREE.Vector2(rAt(y), y));
   }
-  const lathe = new THREE.LatheGeometry(pts, 40);
-  const mat = M.white.clone();
-  mat.side = THREE.DoubleSide;
-  kit.add(lathe, mat, tf([x, TOP, z]));
-  kit.add(new THREE.TorusGeometry(pts.at(-1)!.x, 0.07, 6, 40), M.light, tf([x, TOP + h, z], [Math.PI / 2, 0, 0]));
-  // Support legs ring.
-  kit.add(new THREE.TorusGeometry(pts[0]!.x, 0.1, 6, 40), M.grey, tf([x, TOP + 0.3, z], [Math.PI / 2, 0, 0]));
+  kit.add(new THREE.LatheGeometry(pts, 64), towerMat, tf([x, TOP, z]));
+  kit.add(new THREE.TorusGeometry(rt, 0.08, 6, 48), M.light, tf([x, TOP + h, z], [Math.PI / 2, 0, 0]));
+  kit.add(new THREE.TorusGeometry(rAt(h - 0.45) + 0.02, 0.06, 6, 48), M.tealSoft, tf([x, TOP + h - 0.45, z], [Math.PI / 2, 0, 0]));
+  kit.add(new THREE.TorusGeometry(rb, 0.07, 6, 48), M.light, tf([x, TOP + legs, z], [Math.PI / 2, 0, 0]));
+  kit.add(new THREE.TorusGeometry(rb * 1.02, 0.06, 6, 48), M.grey, tf([x, TOP + 0.04, z], [Math.PI / 2, 0, 0]));
+  const n = 28;
+  for (let i = 0; i < n; i++) {
+    const a0 = (i / n) * Math.PI * 2;
+    const a1 = ((i + 1) / n) * Math.PI * 2;
+    const at = (a: number, y: number, r: number) => new THREE.Vector3(x + Math.cos(a) * r, TOP + y, z + Math.sin(a) * r);
+    kit.pipe(at(a0, 0.04, rb * 1.02), at(a1, legs, rb), 0.035, M.grey);
+    kit.pipe(at(a1, 0.04, rb * 1.02), at(a0, legs, rb), 0.035, M.grey);
+  }
   return new THREE.Vector3(x, TOP + h + 0.2, z);
+}
+
+/** Square roof fan unit with a spinning rotor; returns the rotor. */
+function roofFan(g: THREE.Group, kit: Kit, x: number, y: number, z: number, s = 1) {
+  const top = y + 0.28 * s;
+  kit.box(1.0 * s, 0.28 * s, 1.0 * s, M.light, [x, y, z]);
+  kit.add(new THREE.CylinderGeometry(0.4 * s, 0.4 * s, 0.03, 28), M.dark, tf([x, top + 0.005, z]));
+  kit.add(new THREE.TorusGeometry(0.4 * s, 0.04 * s, 6, 28), M.grey, tf([x, top + 0.03, z], [Math.PI / 2, 0, 0]));
+  const rotor = new THREE.Group();
+  rotor.position.set(x, top + 0.05, z);
+  const rk = new Kit();
+  for (let i = 0; i < 4; i++) {
+    rk.add(new THREE.BoxGeometry(0.34 * s, 0.015, 0.11 * s), M.grey,
+      new THREE.Matrix4().makeRotationY((i * Math.PI) / 2).multiply(tf([0.18 * s, 0, 0], [0.35, 0, 0])));
+  }
+  rk.add(new THREE.CylinderGeometry(0.07 * s, 0.07 * s, 0.05, 12), M.light);
+  rotor.add(rk.build(false));
+  g.add(rotor);
+  return rotor;
 }
 
 export function thermal(x: number, z: number): Facility {
@@ -474,39 +525,79 @@ export function thermal(x: number, z: number): Facility {
   const g = f.group;
   const setFocus = platform(g, 12, 12);
   const kit = new Kit();
-  const tops = [coolingTower(kit, -2.9, -2.7, 2.5, 6.6), coolingTower(kit, -3.3, 2.5, 2.1, 5.6)];
-  // Chimney with teal rings.
-  kit.cyl(0.36, 0.55, 10.5, M.white, [3.6, TOP, -3.6]);
-  kit.add(new THREE.TorusGeometry(0.42, 0.06, 6, 24), M.teal, tf([3.6, TOP + 8.2, -3.6], [Math.PI / 2, 0, 0]));
-  kit.add(new THREE.TorusGeometry(0.39, 0.06, 6, 24), M.teal, tf([3.6, TOP + 9.6, -3.6], [Math.PI / 2, 0, 0]));
-  // Boiler house, turbine hall with a vaulted roof, fuel tanks and pipes.
-  building(kit, 2.6, 5.2, 2.6, 3.4, -0.6);
-  kit.box(5.2, 2.6, 3.0, M.white, [2.4, TOP, 3.0]);
-  kit.add(new THREE.CylinderGeometry(1.5, 1.5, 5.2, 24, 1, false, 0, Math.PI), M.light, tf([2.4, TOP + 2.6, 3.0], [0, 0, Math.PI / 2]));
-  kit.box(5.22, 0.2, 3.02, M.glass, [2.4, TOP + 1.4, 3.0]);
-  for (const [tx, tz] of [[-0.2, -4.6], [1.3, -4.8]] as const) {
-    kit.cyl(0.6, 0.6, 1.5, M.light, [tx, TOP, tz]);
-    kit.add(new THREE.SphereGeometry(0.6, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.light, tf([tx, TOP + 1.5, tz]));
+  const tops = [coolingTower(kit, -3.2, -3.0, 2.2, 6.6), coolingTower(kit, -3.5, 2.1, 1.85, 5.6)];
+
+  // Two boiler blocks with window grids and rooftop plant.
+  for (const bx of [1.1, 3.75]) {
+    kit.box(2.3, 4.6, 2.4, M.white, [bx, TOP, -2.1]);
+    for (let row = 0; row < 4; row++) {
+      const y = TOP + 1.9 + row * 0.66;
+      for (let c = 0; c < 3; c++) {
+        kit.box(0.5, 0.34, 0.04, M.glass, [bx - 0.7 + c * 0.7, y, -0.88]);
+        kit.box(0.04, 0.34, 0.5, M.glass, [bx + 1.17, y, -2.8 + c * 0.7]);
+      }
+    }
+    kit.box(2.36, 0.14, 2.46, M.light, [bx, TOP + 4.6, -2.1]);
+    kit.box(0.6, 0.35, 0.5, M.grey, [bx - 0.5, TOP + 4.74, -1.6]);
+    kit.box(0.5, 0.25, 0.8, M.dark, [bx + 0.5, TOP + 4.74, -2.6]);
+    kit.box(0.35, 0.2, 0.35, M.grey, [bx + 0.45, TOP + 4.74, -1.35]);
   }
-  kit.pipe(new THREE.Vector3(-1.2, TOP + 1.1, -2.7), new THREE.Vector3(2.1, TOP + 1.1, -1.4), 0.16, M.metal);
-  kit.pipe(new THREE.Vector3(-1.6, TOP + 0.9, 2.4), new THREE.Vector3(-0.2, TOP + 0.9, 2.4), 0.16, M.metal);
-  kit.pipe(new THREE.Vector3(3.4, TOP + 3.0, 0.7), new THREE.Vector3(3.4, TOP + 2.5, 1.5), 0.2, M.metal);
+
+  // Three banded stacks behind the blocks, each ducted into the building.
+  const stacks = [0.4, 2.2, 4.0].map((cx) => new THREE.Vector3(cx, 0, -4.5));
+  for (const c of stacks) {
+    const H = 9.4;
+    const r = (y: number) => 0.42 - (0.1 * y) / H;
+    kit.box(1.0, 0.5, 1.0, M.grey, [c.x, TOP, c.z]);
+    kit.cyl(r(H), r(0), H, M.white, [c.x, TOP, c.z], 24);
+    for (const y of [6.3, 7.1, 7.9, 8.7]) kit.cyl(r(y) + 0.015, r(y) + 0.015, 0.4, M.dark, [c.x, TOP + y, c.z], 24);
+    kit.add(new THREE.TorusGeometry(r(H) + 0.02, 0.05, 6, 24), M.teal, tf([c.x, TOP + H, c.z], [Math.PI / 2, 0, 0]));
+    kit.box(0.5, 0.5, 0.9, M.grey, [c.x, TOP + 2.8, -3.75]);
+  }
+
+  // Turbine hall podium: windows, a door, a lit parapet edge, tanks and roof fans.
+  kit.box(5.4, 1.5, 4.2, M.white, [2.3, TOP, 1.2]);
+  for (let i = 0; i < 5; i++) kit.box(0.55, 0.45, 0.04, M.glass, [0.1 + i * 0.85, TOP + 0.62, 3.32]);
+  for (let i = 0; i < 4; i++) kit.box(0.04, 0.45, 0.55, M.glass, [5.02, TOP + 0.62, -0.3 + i * 0.95]);
+  kit.box(0.9, 0.95, 0.04, M.dark, [4.35, TOP, 3.32]);
+  kit.box(5.44, 0.12, 4.24, M.light, [2.3, TOP + 1.5, 1.2]);
+  kit.box(5.44, 0.06, 0.08, M.tealSoft, [2.3, TOP + 1.62, 3.28]);
+  kit.box(0.08, 0.06, 4.24, M.tealSoft, [4.98, TOP + 1.62, 1.2]);
+  for (const tx of [0.4, 1.65, 2.9, 4.15]) {
+    kit.cyl(0.5, 0.5, 0.85, M.light, [tx, TOP + 1.62, 0.1]);
+    kit.add(new THREE.SphereGeometry(0.5, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.light, tf([tx, TOP + 2.47, 0.1]));
+    kit.cyl(0.52, 0.52, 0.08, M.tealSoft, [tx, TOP + 2.05, 0.1]);
+    kit.cyl(0.05, 0.05, 0.3, M.metal, [tx + 0.2, TOP + 2.8, 0.1], 8);
+  }
+  const fans = [roofFan(g, kit, 0.9, TOP + 1.62, 2.3, 0.9), roofFan(g, kit, 2.2, TOP + 1.62, 2.3, 0.9)];
+  kit.box(1.1, 0.45, 0.8, M.grey, [3.9, TOP + 1.62, 2.3]);
+
+  // Steam pipes from the towers into the plant.
+  kit.pipe(new THREE.Vector3(-1.5, TOP + 2.2, -2.6), new THREE.Vector3(-0.05, TOP + 2.2, -2.6), 0.16, M.metal);
+  kit.pipe(new THREE.Vector3(-1.8, TOP + 1.0, 2.0), new THREE.Vector3(-0.4, TOP + 1.0, 2.0), 0.16, M.metal);
+  kit.pipe(new THREE.Vector3(-0.7, TOP + 1.0, 2.0), new THREE.Vector3(-0.7, TOP + 2.2, 2.0), 0.12, M.metal);
+  kit.pipe(new THREE.Vector3(-0.7, TOP + 2.2, 2.0), new THREE.Vector3(-0.7, TOP + 2.2, -0.9), 0.12, M.metal);
+
+  // Walled transformer bays, the main transformer and the step-up tower.
+  for (const bx of [-4.5, -3.1]) {
+    kit.box(1.25, 0.75, 0.1, M.concrete, [bx, TOP, 4.4]);
+    kit.box(0.1, 0.75, 1.1, M.concrete, [bx - 0.62, TOP, 4.95]);
+    kit.box(0.1, 0.75, 1.1, M.concrete, [bx + 0.62, TOP, 4.95]);
+    transformer(kit, bx, 5.0, 0.55);
+  }
   transformer(kit, -1.4, 5.0, 0.8);
   exitTower(g, kit, [3.6, 5.2], [0.0, 5.6]);
-  // Chimney bands and a service gallery.
-  for (const y of [2.5, 5.0, 8.9]) kit.cyl(0.585 - y * 0.0181, 0.585 - y * 0.0181, 0.3, M.grey, [3.6, TOP + y, -3.6], 24);
-  kit.add(new THREE.TorusGeometry(0.62, 0.05, 6, 28), M.light, tf([3.6, TOP + 7.0, -3.6], [Math.PI / 2, 0, 0]));
-  kit.cyl(0.62, 0.62, 0.06, M.grey, [3.6, TOP + 6.75, -3.6], 28);
   g.add(kit.build());
 
   const steam = plume(tops, 30, 7.5, 3.2);
   g.add(steam.object);
-  const smoke = plume([new THREE.Vector3(3.6, TOP + 10.7, -3.6)], 16, 4.5, 1.3, new THREE.Color(0.5, 0.52, 0.55));
+  const smoke = plume(stacks.map((c) => new THREE.Vector3(c.x, TOP + 9.6, c.z)), 12, 4.5, 1.2, new THREE.Color(0.5, 0.52, 0.55));
   g.add(smoke.object);
-  const light = beacon(new THREE.Vector3(3.6, TOP + 10.65, -3.6), 1.2);
+  const light = beacon(new THREE.Vector3(2.2, TOP + 9.55, -4.5), 1.2);
   g.add(light.object);
-  f.update = () => {
+  f.update = (dt) => {
     setFocus(f.focus);
+    for (const fan of fans) fan.rotation.y += dt * (2 + 6 * f.level);
     steam.set(f.level);
     smoke.set(f.level);
     steam.update();
@@ -650,56 +741,174 @@ export function wind(x: number, z: number): Facility {
 
 // ---- cogeneration ----------------------------------------------------------------------
 
+/** Dashes that run along the bagasse conveyor belt. */
+const beltTex = canvasTexture(64, 8, (ctx) => {
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, 64, 8);
+  ctx.fillStyle = "#ffffff";
+  for (let i = 0; i < 4; i++) ctx.fillRect(i * 16, 2, 7, 4);
+});
+beltTex.wrapS = THREE.RepeatWrapping;
+
+/** Arched window with a frame, mullion and transom, on a wall facing +z (or +x when side). */
+function archWindow(kit: Kit, x: number, y: number, z: number, w: number, h: number, side = false) {
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2, 0);
+  s.lineTo(w / 2, 0);
+  s.lineTo(w / 2, h - w / 2);
+  s.absarc(0, h - w / 2, w / 2, 0, Math.PI, false);
+  s.closePath();
+  const ry = side ? Math.PI / 2 : 0;
+  const pane = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: false, curveSegments: 10 });
+  kit.add(pane, M.light, tf([x, y - 0.06, z], [0, ry, 0], [1.22, 1.08, 1]));
+  kit.add(pane, M.glass, tf(side ? [x + 0.02, y, z] : [x, y, z + 0.02], [0, ry, 0]));
+  if (side) {
+    kit.box(0.03, h - 0.08, 0.05, M.light, [x + 0.07, y, z]);
+    kit.box(0.03, 0.05, w, M.light, [x + 0.07, y + 0.55 * h, z]);
+  } else {
+    kit.box(0.05, h - 0.08, 0.03, M.light, [x, y, z + 0.07]);
+    kit.box(w, 0.05, 0.03, M.light, [x, y + 0.55 * h, z + 0.07]);
+  }
+}
+
+/** Cane truck facing +x: cab, flatbed with a load of cane, wheels. */
+function caneTruck(kit: Kit, x: number, z: number) {
+  kit.box(0.5, 0.52, 0.6, M.white, [x + 0.78, TOP + 0.12, z]);
+  kit.box(0.04, 0.2, 0.5, M.glass, [x + 1.03, TOP + 0.38, z]);
+  kit.box(1.3, 0.1, 0.64, M.grey, [x - 0.12, TOP + 0.12, z]);
+  kit.box(1.22, 0.42, 0.58, M.leaf, [x - 0.12, TOP + 0.22, z]);
+  for (const sx of [-0.7, 0.46]) kit.box(0.05, 0.5, 0.64, M.dark, [x + sx, TOP + 0.2, z]);
+  for (const wx of [-0.5, 0.1, 0.8]) {
+    for (const wz of [-0.3, 0.3]) kit.add(new THREE.CylinderGeometry(0.14, 0.14, 0.1, 12), M.dark, tf([wx + x, TOP + 0.14, z + wz], [Math.PI / 2, 0, 0]));
+  }
+}
+
+/** Lightning-bolt emblem on a dark disc, on a wall facing +z. */
+function emblem(kit: Kit, x: number, y: number, z: number, r: number) {
+  kit.add(new THREE.CylinderGeometry(r, r, 0.04, 32), M.dark, tf([x, y, z + 0.02], [Math.PI / 2, 0, 0]));
+  kit.add(new THREE.TorusGeometry(r, 0.035, 6, 32), M.teal, tf([x, y, z + 0.04]));
+  const b = new THREE.Shape();
+  const k = r / 0.3;
+  b.moveTo(0.06 * k, 0.22 * k);
+  b.lineTo(-0.11 * k, -0.03 * k);
+  b.lineTo(-0.01 * k, -0.03 * k);
+  b.lineTo(-0.06 * k, -0.22 * k);
+  b.lineTo(0.11 * k, 0.04 * k);
+  b.lineTo(0.01 * k, 0.04 * k);
+  b.closePath();
+  kit.add(new THREE.ExtrudeGeometry(b, { depth: 0.03, bevelEnabled: false }), M.teal, tf([x, y, z + 0.04]));
+}
+
+/** Matrix that lays local +x along a→b, keeping local +y as close to up as possible. */
+function along(a: THREE.Vector3, b: THREE.Vector3, lift = 0) {
+  const d = b.clone().sub(a).normalize();
+  const up = new THREE.Vector3(0, 1, 0).addScaledVector(d, -d.y).normalize();
+  const side = new THREE.Vector3().crossVectors(d, up);
+  const m = new THREE.Matrix4().makeBasis(d, up, side);
+  return m.setPosition(a.clone().add(b).multiplyScalar(0.5).addScaledVector(up, lift));
+}
+
+/**
+ * A sugar-mill cogeneration plant: a bagasse-fired boiler hall with arched windows,
+ * roof grilles and a banded stack, small cooling towers, the cane mill in front with
+ * cane trucks, and a bagasse pile with a conveyor feeding the boiler.
+ */
 export function cogen(x: number, z: number): Facility {
   const f = facility("cogen", x, z);
   const g = f.group;
   const setFocus = platform(g, 11, 11);
   const kit = new Kit();
-  // Sawtooth-roof hall.
-  const teeth = 4;
-  const s = new THREE.Shape();
-  s.moveTo(0, 0);
-  s.lineTo(6, 0);
-  // Glazed faces point +x, toward the camera.
-  for (let i = teeth; i > 0; i--) {
-    const x0 = (i / teeth) * 6;
-    s.lineTo(x0, 3.4);
-    s.lineTo(x0 - 6 / teeth, 2.6);
+  const towerTops = [coolingTower(kit, -3.6, -2.0, 1.25, 3.6), coolingTower(kit, -3.5, 1.7, 1.1, 3.1)];
+
+  // Boiler hall: plinth, pilasters between arched windows, cornice with a lit edge.
+  const RF = TOP + 3.03;
+  kit.box(4.0, 3.0, 3.2, M.white, [0.6, TOP, -1.0]);
+  kit.box(4.08, 0.35, 3.28, M.light, [0.6, TOP, -1.0]);
+  kit.box(4.16, 0.18, 3.36, M.light, [0.6, TOP + 2.85, -1.0]);
+  kit.box(4.16, 0.05, 0.06, M.tealSoft, [0.6, RF, 0.66]);
+  kit.box(0.06, 0.05, 3.36, M.tealSoft, [2.66, RF, -1.0]);
+  for (const px of [-1.4, -0.4, 0.6, 1.6, 2.6]) kit.box(0.18, 2.5, 0.08, M.light, [px, TOP + 0.35, 0.64]);
+  for (const pz of [-2.6, -1.53, -0.47, 0.6]) kit.box(0.08, 2.5, 0.18, M.light, [2.64, TOP + 0.35, pz]);
+  for (const ax of [-0.9, 0.1, 1.1, 2.1]) archWindow(kit, ax, TOP + 0.6, 0.6, 0.56, 1.85);
+  for (const az of [-2.07, -1.0, 0.07]) archWindow(kit, 2.6, TOP + 0.6, az, 0.56, 1.85, true);
+
+  // Roof: a headhouse with the emblem, three slatted grilles, the stack at the back.
+  kit.box(1.5, 0.9, 1.3, M.white, [-0.5, RF, -0.5]);
+  kit.box(1.56, 0.1, 1.36, M.light, [-0.5, RF + 0.9, -0.5]);
+  emblem(kit, -0.5, RF + 0.45, 0.15, 0.3);
+  for (const cz of [-2.15, -1.2, -0.25]) {
+    kit.box(2.0, 0.12, 0.85, M.light, [1.45, RF, cz]);
+    for (let i = 0; i < 9; i++) kit.box(0.1, 0.07, 0.72, M.dark, [0.61 + i * 0.21, RF + 0.12, cz]);
   }
-  s.closePath();
-  kit.add(new THREE.ExtrudeGeometry(s, { depth: 4.4, bevelEnabled: false }), M.white, tf([-4.4, TOP, -1.8]));
-  kit.box(6.02, 0.25, 4.42, M.glass, [-1.4, TOP + 1.6, 0.4]);
-  for (let i = 1; i <= teeth; i++) kit.box(0.08, 0.7, 4.3, M.tealSoft, [-4.4 + (i * 6) / teeth + 0.02, TOP + 2.65, 0.4]);
-  // Gas engines, tanks, chimney, pipes.
-  for (const ez of [-3.6, -2.4]) kit.box(1.8, 1.0, 1.1, M.grey, [-2.5, TOP, ez]);
-  for (const [tx, tz] of [[3.1, 2.6], [3.1, 0.2]] as const) {
-    kit.cyl(0.95, 0.95, 2.2, M.light, [tx, TOP, tz], 24);
-    kit.add(new THREE.SphereGeometry(0.95, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.light, tf([tx, TOP + 2.2, tz]));
-    kit.box(1.92, 0.08, 0.2, M.teal, [tx, TOP + 1.6, tz + 0.88]);
+  const H = 5.0;
+  const r = (y: number) => 0.36 - (0.08 * y) / H;
+  kit.box(1.0, 0.4, 1.0, M.grey, [-0.6, RF, -2.0]);
+  kit.cyl(r(H), r(0), H, M.white, [-0.6, RF, -2.0], 24);
+  for (const y of [2.7, 3.4, 4.1]) kit.cyl(r(y) + 0.015, r(y) + 0.015, 0.35, M.dark, [-0.6, RF + y, -2.0], 24);
+  kit.add(new THREE.TorusGeometry(r(H) + 0.02, 0.045, 6, 24), M.teal, tf([-0.6, RF + H, -2.0], [Math.PI / 2, 0, 0]));
+
+  // Steam lines from the cooling towers.
+  kit.pipe(new THREE.Vector3(-2.35, TOP + 1.2, -2.0), new THREE.Vector3(-1.4, TOP + 1.2, -2.0), 0.13, M.metal);
+  kit.pipe(new THREE.Vector3(-2.45, TOP + 0.9, 1.3), new THREE.Vector3(-1.65, TOP + 0.9, 1.3), 0.12, M.metal);
+  kit.pipe(new THREE.Vector3(-1.65, TOP + 0.9, 1.3), new THREE.Vector3(-1.65, TOP + 0.9, 0.2), 0.12, M.metal);
+  kit.pipe(new THREE.Vector3(-1.65, TOP + 0.9, 0.2), new THREE.Vector3(-1.35, TOP + 0.9, 0.2), 0.12, M.metal);
+
+  // Cane mill: a long low shed with a window band, door and lit roof edge.
+  kit.box(5.2, 1.15, 1.6, M.white, [1.0, TOP, 2.8]);
+  kit.box(5.4, 0.14, 1.8, M.light, [1.0, TOP + 1.15, 2.8]);
+  kit.box(5.4, 0.05, 0.06, M.tealSoft, [1.0, TOP + 1.29, 3.72]);
+  for (let i = 0; i < 6; i++) kit.box(0.42, 0.3, 0.04, M.glass, [-1.1 + i * 0.65, TOP + 0.55, 3.61]);
+  kit.box(0.7, 0.8, 0.04, M.dark, [3.0, TOP, 3.61]);
+  for (const wz of [2.4, 3.1]) kit.box(0.04, 0.3, 0.42, M.glass, [3.61, TOP + 0.55, wz]);
+
+  // Yard road with two cane trucks.
+  kit.box(7.6, 0.03, 0.9, M.pad, [0.4, TOP, 4.55]);
+  caneTruck(kit, -2.3, 4.55);
+  caneTruck(kit, 1.4, 4.55);
+
+  // Bagasse pile and the conveyor that feeds the boiler from it.
+  kit.add(new THREE.IcosahedronGeometry(1, 1), M.bagasse, tf([4.3, TOP - 0.2, -3.6], [0, 0.3, 0], [0.9, 1.35, 1.3]));
+  kit.add(new THREE.IcosahedronGeometry(1, 1), M.bagasse, tf([4.25, TOP - 0.25, -1.9], [0, 1.1, 0], [0.85, 1.05, 1.05]));
+  kit.add(new THREE.IcosahedronGeometry(1, 1), M.bagasse, tf([3.75, TOP - 0.3, -4.5], [0, 0.7, 0], [0.6, 0.75, 0.55]));
+  const a = new THREE.Vector3(4.5, TOP + 1.0, -3.9);
+  const b = new THREE.Vector3(2.62, TOP + 2.6, -2.2);
+  const len = a.distanceTo(b);
+  kit.add(new THREE.BoxGeometry(len, 0.14, 0.5), M.grey, along(a, b));
+  for (const sd of [-0.27, 0.27]) {
+    kit.add(new THREE.BoxGeometry(len, 0.1, 0.05), M.light, along(a, b, 0.1).multiply(tf([0, 0, sd])));
   }
-  kit.cyl(0.3, 0.42, 6.6, M.white, [2.8, TOP, -3.3]);
-  kit.add(new THREE.TorusGeometry(0.35, 0.05, 6, 20), M.teal, tf([2.8, TOP + 5.6, -3.3], [Math.PI / 2, 0, 0]));
-  kit.pipe(new THREE.Vector3(1.6, TOP + 1.8, 0.2), new THREE.Vector3(2.15, TOP + 1.8, 0.2), 0.14, M.metal);
-  kit.pipe(new THREE.Vector3(-0.6, TOP + 0.7, -2.6), new THREE.Vector3(2.8, TOP + 0.7, -2.6), 0.14, M.metal);
+  const mid = a.clone().lerp(b, 0.5);
+  kit.box(0.14, mid.y - TOP, 0.14, M.grey, [mid.x, TOP, mid.z]);
+  kit.box(0.6, 0.1, 0.14, M.grey, [mid.x, mid.y - 0.3, mid.z]);
+  kit.box(0.5, 0.45, 0.6, M.light, [2.85, TOP + 2.35, -2.2]);
+  beltTex.repeat.set(len / 0.6, 1);
+  const belt = new THREE.Mesh(
+    new THREE.PlaneGeometry(len, 0.4).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: beltTex, color: TEAL.clone().multiplyScalar(0.9), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+  );
+  belt.applyMatrix4(along(a, b, 0.08));
+  g.add(belt);
+
   transformer(kit, 0.6, -4.0, 0.75);
   exitTower(g, kit, [-4.2, -4.4], [-1.5, -5.0]);
-  trees(kit, [[4.6, 4.6], [2.6, 4.8], [-4.9, 4.8], [-2.0, 4.7], [4.8, -1.6]], 51);
+  trees(kit, [[-4.95, 3.6], [-4.9, 4.9], [4.9, 4.9], [4.9, 2.7], [4.9, 1.0]], 51);
   g.add(kit.build());
-  // Roof fans.
-  const fans: THREE.Mesh[] = [];
-  for (const fx of [-3.2, -0.2]) {
-    const fan = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.05, 0.12), M.dark);
-    fan.position.set(fx, TOP + 3.32, 1.4);
-    g.add(fan);
-    fans.push(fan);
-  }
-  const smoke = plume([new THREE.Vector3(2.8, TOP + 6.8, -3.3)], 18, 4.5, 1.6, new THREE.Color(0.62, 0.64, 0.66));
+
+  const smoke = plume([new THREE.Vector3(-0.6, RF + H + 0.2, -2.0)], 18, 4.5, 1.6, new THREE.Color(0.62, 0.64, 0.66));
   g.add(smoke.object);
+  const steam = plume(towerTops, 14, 4, 1.8);
+  g.add(steam.object);
+  const light = beacon(new THREE.Vector3(-0.6, RF + H + 0.12, -2.0), 2.1);
+  g.add(light.object);
   f.update = (dt) => {
     setFocus(f.focus);
-    for (const fan of fans) fan.rotation.y += dt * 6;
-    smoke.set(Math.min(1, f.level * 8));
+    const k = Math.min(1, f.level * 8);
+    smoke.set(k);
+    steam.set(k);
     smoke.update();
+    steam.update();
+    light.update();
+    beltTex.offset.x -= dt * (0.3 + 0.9 * k);
   };
   return f;
 }

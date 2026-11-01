@@ -32,6 +32,7 @@ export const M = {
   trunk: std(0x4b4540, 0.9),
   coal: std(0x202326, 0.95),
   pad: std(0x2f3338, 0.7),
+  bagasse: std(0x7a7363, 0.98),
 };
 
 /** Matrix from position, Euler rotation (radians) and scale. */
