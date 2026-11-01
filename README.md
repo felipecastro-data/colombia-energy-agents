@@ -2,8 +2,8 @@
 
 A budget-friendly multi-agent system built on Claude Code. A team of agents
 answers questions about Colombia's wholesale energy market using XM's free
-public API. Questions are asked from an always-on web dashboard (Google Apps
-Script) and answered by the agents on this Mac.
+public API. Questions are asked from a private, always-on web dashboard
+(Cloudflare Workers, `dashboard/`) and answered by the agents on this Mac.
 
 Runs entirely on a Claude Pro plan: no API key, no paid data.
 
@@ -77,50 +77,73 @@ blocks background jobs from those folders ("Operation not permitted").
 - Pre-approved commands (in `.claude/settings.json`) only match the exact
   relative form `.venv/bin/python scripts/...`, so agents are told to use it.
 
-## Web dashboard (Google Apps Script, always on)
+## Web dashboard (Cloudflare, always on, private)
 
-`apps_script/` is a Google Apps Script web app bound to a Google Sheet. It is
-available from any device, even with the Mac off:
+`dashboard/` is one Cloudflare Worker (TypeScript, Vite, no UI framework) with a D1
+database: https://colombia-energy.colombia-energy.workers.dev. It works from any
+device, even with the Mac off, and can be added to the iPhone home screen.
 
 - **Market dashboard:** spot price (with daily min–max band), generation mix,
   reservoir level and hydro inflows vs. the historical mean, plus a data table.
-- **Its own data refresh:** a daily 06:00 (Bogotá) trigger fetches the last 10
-  days from XM and aggregates them to one row per day in the `daily` sheet
-  (`Xm.js`; checked against the Mac's DuckDB by `apps_script/test/xm_test.js`).
-- **Ask the agent team:** questions go to the `questions` sheet. The Mac
+- **Its own data refresh:** a cron every 10 minutes fetches one day from XM
+  (missing days newest first, then re-fetches the last 4 days every 6 hours, since
+  XM revises them) into the `daily` table, keeping 120 days. One day per run keeps
+  it inside the free plan's CPU limit. `npm run check:xm -- START END` checks the
+  aggregation against the Mac's DuckDB.
+- **Ask the agent team:** questions go to the `questions` table. The Mac
   (`scripts/web_bridge.py`, polled every minute by launchd) picks them up, runs
   the agents with `claude -p` (*Quick* = Haiku orchestrator, *Thorough* = Sonnet)
   and posts the answer and report back. While the Mac is off or asleep,
   questions wait in the queue; the header shows whether the Mac is online.
+- **Budget:** at most 5 question units per Bogotá day (Quick = 1, Thorough = 3;
+  `DAILY_QUESTION_UNITS` in `wrangler.jsonc`).
 
 ```
-phone / browser ──▶ dashboard web app (only you) ──▶ Google Sheet ◀── daily XM refresh
-                                                       ▲   │
-               Mac: web_bridge.py ──▶ mac-api web app ─┘   └─ queued questions
+phone / browser ──▶ Cloudflare Access (only you) ──▶ Worker ──▶ D1 ◀── cron: XM refresh
+                                                        ▲   │
+          Mac: web_bridge.py ── service token + bearer ─┘   └─ queued questions
                     └─▶ claude -p ─▶ agent team ─▶ answer + report
 ```
 
-The same code is deployed twice: `dashboard` (access: only you) and `mac-api`
-(access: anyone, but every call needs the token the Mac registered when paired,
-and it can only read queued questions and write answers, never queue them).
+**Who can get in.** Cloudflare Access sits in front of the whole Worker: you sign
+in with a one-time code sent to your email. The Mac gets through with an Access
+service token. The Worker also verifies the Access token on every request
+(`src/worker/access.ts`): it serves the page and `/api/*` only to `OWNER_EMAIL`,
+answers `/api/mac` only with the Mac's bearer token, and refuses everything while
+`ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` are empty. The Mac API can read queued
+questions and write answers, never queue one, so it cannot make the Mac run a prompt.
 
 ```bash
-sh apps_script/deploy.sh                            # create (first time) or update both deployments
-.venv/bin/python apps_script/test/preview.py        # preview the page locally with DuckDB data
-.venv/bin/python scripts/web_bridge.py pair --api-url "<mac-api URL from data/web_app.json>"
-claude setup-token                                  # long-lived sign-in for background jobs
-.venv/bin/python scripts/web_bridge.py set-claude-token   # paste it at the hidden prompt
-sh scripts/launchd.sh install bridge                # answer dashboard questions automatically
+cd dashboard
+npm install
+npm test                       # unit tests (pure modules)
+npm run deploy                 # build, apply D1 migrations, deploy
+npm run dev                    # local: http://localhost:8787 (needs .dev.vars, below)
 ```
+
+Local development uses `dashboard/.dev.vars` (git-ignored) with `DEV_AUTH_BYPASS=1`,
+which skips Access on localhost only. Run `npm run db:migrate:local` once, and
+trigger the cron with `curl "http://127.0.0.1:8787/__scheduled"`.
+`.claude/launch.json` has a `dashboard` entry for the preview pane.
+
+Pair the Mac (once, after Access is set up):
+
+```bash
+.venv/bin/python scripts/web_bridge.py pair --url https://colombia-energy.colombia-energy.workers.dev
+.venv/bin/python scripts/web_bridge.py set-access-token     # Client ID + hidden Client Secret
+.venv/bin/python scripts/web_bridge.py push-reports         # upload existing reports/
+claude setup-token                                          # long-lived sign-in for background jobs
+.venv/bin/python scripts/web_bridge.py set-claude-token     # paste it at the hidden prompt
+sh scripts/launchd.sh install bridge                        # answer dashboard questions automatically
+```
+
+`pair` creates a new bearer token and stores its SHA-256 as the Worker secret
+`MAC_TOKEN_SHA256`; run it again to rotate the token.
 
 Background jobs can't use the desktop app's sign-in, and the terminal CLI's own
 login expires, so the bridge uses the token from `claude setup-token`, stored
-in `data/.claude_token` (owner-only, git-ignored). It runs on your Claude plan, not an API key.
-
-First run: open the dashboard URL (in `data/web_app.json`) signed in to Google
-and approve the permissions; the first load creates the sheets and loads 120
-days of XM data. To pair a different Mac, click *Unpair* in Apps Script
-(`unpairMac`) and pair again.
+in `data/.claude_token` (owner-only, git-ignored). It runs on your Claude plan,
+not an API key.
 
 ## Data source
 

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Colombia Energy</title>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/favicon-32.png" sizes="32x32">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Energy">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#020617">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img class="logo" src="/icon-192.png" alt="" width="36" height="36">
+    <div>
+      <h1>Colombia Energy Market</h1>
+      <div class="sub" id="updated">Loading…</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="mac"><span class="dot"></span><span>Mac: checking…</span></span>
+    <div class="chips" role="group" aria-label="Time range" id="range">
+      <button data-days="30" aria-pressed="false">30 days</button>
+      <button data-days="90" aria-pressed="true">90 days</button>
+      <button data-days="0" aria-pressed="false">All</button>
+    </div>
+  </header>
+
+  <div class="center" id="loading">Loading dashboard…</div>
+  <div class="layout" id="app" hidden>
+    <main>
+      <p class="hint" id="empty" hidden></p>
+      <div class="tiles" id="tiles"></div>
+      <div class="charts">
+        <section class="card chart">
+          <h2>Spot price</h2>
+          <div class="cap">Daily average, band shows the day’s min–max hour · COP/kWh</div>
+          <div class="canvas"><canvas id="c-price" role="img" aria-label="Spot price chart"></canvas></div>
+        </section>
+        <section class="card chart">
+          <h2>Generation mix</h2>
+          <div class="cap">Energy generated per day by plant type · GWh</div>
+          <div class="legend">
+            <span><i class="s1"></i>Hydro</span><span><i class="s2"></i>Thermal</span>
+            <span><i class="s3"></i>Solar</span><span><i class="s4"></i>Other (wind, cogeneration)</span>
+          </div>
+          <div class="canvas"><canvas id="c-mix" role="img" aria-label="Generation mix chart"></canvas></div>
+        </section>
+        <section class="card chart">
+          <h2>Reservoir level</h2>
+          <div class="cap">Useful volume of the hydro reservoirs · % of capacity</div>
+          <div class="canvas"><canvas id="c-reservoir" role="img" aria-label="Reservoir level chart"></canvas></div>
+        </section>
+        <section class="card chart">
+          <h2>Hydro inflows</h2>
+          <div class="cap">Water reaching the reservoirs vs. the historical mean · GWh/day</div>
+          <div class="legend"><span><i class="s1 line"></i>Inflows</span><span><i class="dash"></i>Historical mean</span></div>
+          <div class="canvas"><canvas id="c-inflows" role="img" aria-label="Hydro inflows chart"></canvas></div>
+        </section>
+      </div>
+      <details class="table"><summary>Show data table</summary><div class="tablewrap" id="table"></div></details>
+    </main>
+    <aside class="card ask">
+      <h2>Ask the agent team</h2>
+      <div class="sub">Your Mac's agents (data engineer, analyst, reporter, fact-checker) answer and write a report.</div>
+      <textarea id="q" maxlength="1000" placeholder="e.g. Why did the spot price rise last week?"></textarea>
+      <div class="row">
+        <div class="chips" role="group" aria-label="Answer mode" id="mode">
+          <button data-mode="quick" aria-pressed="true" title="Haiku orchestrator: cheaper, faster">Quick</button>
+          <button data-mode="thorough" aria-pressed="false" title="Sonnet orchestrator: deeper, uses more of your plan">Thorough</button>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn primary" id="ask">Ask</button>
+      </div>
+      <div class="hint" id="budget"></div>
+      <div class="hint" id="ask-hint"></div>
+      <div class="err" id="ask-err"></div>
+      <ul class="qlist" id="qlist"></ul>
+    </aside>
+  </div>
+</div>
+
+<dialog id="report">
+  <div class="head"><strong id="report-title"></strong><button class="btn" id="report-close">Close</button></div>
+  <div class="body md" id="report-body"></div>
+</dialog>
+
+<script type="module" src="/src/app/main.ts"></script>
+</body>
+</html>

@@ -1,21 +1,25 @@
-"""Bridge between the Google Apps Script dashboard and the agent team on this Mac.
+"""Bridge between the Cloudflare dashboard (dashboard/) and the agent team on this Mac.
 
 launchd runs `poll` every minute (scripts/launchd.sh install bridge). Each poll
 sends a heartbeat, picks up the oldest queued question, runs the agent team with
 `claude -p` (your Claude login, no API key), and posts the answer and report back.
 
-    .venv/bin/python scripts/web_bridge.py pair --api-url <mac-api web app URL>
+    .venv/bin/python scripts/web_bridge.py pair --url https://<worker>.workers.dev
+    .venv/bin/python scripts/web_bridge.py set-access-token   # Cloudflare Access service token
+    .venv/bin/python scripts/web_bridge.py set-claude-token   # once: lets launchd jobs run Claude
     .venv/bin/python scripts/web_bridge.py poll
     .venv/bin/python scripts/web_bridge.py push-reports
     .venv/bin/python scripts/web_bridge.py status
-    .venv/bin/python scripts/web_bridge.py set-claude-token   # once: lets launchd jobs run Claude
 
-Config (with the pairing token) lives in data/web_bridge.json, which is git-ignored.
+Every call carries the Access service token (CF-Access-Client-Id/Secret headers), which
+gets it past Cloudflare Access, and a bearer token whose SHA-256 is the Worker secret
+MAC_TOKEN_SHA256 (set by `pair`). Both live in data/web_bridge.json (owner-only, git-ignored).
 """
 
 import argparse
 import fcntl
 import getpass
+import hashlib
 import json
 import os
 import secrets
@@ -30,10 +34,11 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG = ROOT / "data" / "web_bridge.json"
+CONFIG = Path(os.environ.get("WEB_BRIDGE_CONFIG", ROOT / "data" / "web_bridge.json"))  # override for local tests
 LOCK = ROOT / "data" / ".web_bridge.lock"
 TOKEN_FILE = ROOT / "data" / ".claude_token"  # from `claude setup-token`
 LOG = ROOT / "data" / "logs" / "web_bridge.log"
+DASHBOARD = ROOT / "dashboard"
 REPORTS = ROOT / "reports"
 MODELS = {"quick": "haiku", "thorough": "sonnet"}
 RUN_TIMEOUT = 20 * 60
@@ -56,39 +61,83 @@ def log(msg):
 
 def load_config():
     if not CONFIG.exists():
-        sys.exit("not paired: run `web_bridge.py pair --api-url <url>` first")
+        sys.exit("not paired: run `web_bridge.py pair --url <dashboard url>` first")
     return json.loads(CONFIG.read_text())
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Cloudflare Access answers an unauthenticated call with a redirect to its login
+    page; surface that as an error instead of following it."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def api(cfg, action, retries=4, **fields):
-    """POST to the Apps Script web app (it answers with a redirect that urllib follows).
-    Apps Script returns occasional transient 5xx errors, so retry with backoff."""
-    body = json.dumps({"action": action, "token": cfg["token"], **fields}).encode()
+    """POST an action to the Worker's /api/mac, retrying transient errors with backoff."""
+    body = json.dumps({"action": action, **fields}).encode()
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {cfg['token']}",
+               "User-Agent": "colombia-energy-bridge/1"}
+    if cfg.get("access_client_id"):
+        headers["CF-Access-Client-Id"] = cfg["access_client_id"]
+        headers["CF-Access-Client-Secret"] = cfg["access_client_secret"]
     for attempt in range(retries):
-        req = urllib.request.Request(cfg["api_url"], data=body, method="POST",
-                                     headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(cfg["api_url"], data=body, method="POST", headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _opener.open(req, timeout=60) as resp:
                 data = json.loads(resp.read())
             break
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            is_client_error = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
-            if is_client_error or attempt == retries - 1:
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                raise RuntimeError("Cloudflare Access refused the call: run set-access-token "
+                                   "and check the app's Service Auth policy") from None
+            try:
+                data = json.loads(exc.read())
+            except (ValueError, OSError):
+                data = {"error": f"HTTP {exc.code}"}
+            if exc.code < 500 or attempt == retries - 1:
+                raise RuntimeError(f"{action}: {data.get('error')}") from None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            if attempt == retries - 1:
                 raise
-            time.sleep(2 ** (attempt + 1))
+        time.sleep(2 ** (attempt + 1))
     if not data.get("ok"):
         raise RuntimeError(f"{action}: {data.get('error')}")
     return data
 
 
-def cmd_pair(args):
-    cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-    cfg.update(api_url=args.api_url, token=cfg.get("token") or secrets.token_urlsafe(32))
-    api(cfg, "register")
+def save_config(cfg):
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     CONFIG.write_text(json.dumps(cfg, indent=2))
     os.chmod(CONFIG, 0o600)
-    print("paired: this Mac now answers questions from the dashboard")
+
+
+def cmd_pair(args):
+    """Point the bridge at the Worker and store a new bearer token's hash as its secret."""
+    cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    subprocess.run(["npx", "wrangler", "secret", "put", "MAC_TOKEN_SHA256"], cwd=DASHBOARD,
+                   input=digest, text=True, check=True)
+    cfg.update(api_url=args.url.rstrip("/") + "/api/mac", token=token)
+    save_config(cfg)
+    print("paired: the Worker accepts this Mac's token" +
+          ("" if cfg.get("access_client_id") else "; now run set-access-token"))
+
+
+def cmd_set_access_token(_args):
+    """Save the Cloudflare Access service token (Zero Trust > Access > Service Auth)."""
+    cfg = load_config()
+    client_id = input("Client ID: ").strip()
+    client_secret = getpass.getpass("Client Secret (hidden): ").strip()
+    if not client_id.endswith(".access") or not client_secret:
+        sys.exit("expected a Client ID ending in .access and a non-empty secret")
+    cfg.update(access_client_id=client_id, access_client_secret=client_secret)
+    save_config(cfg)
+    print(f"saved; Mac API reachable, {len(api(cfg, 'poll')['queued'])} question(s) queued")
 
 
 def latest_report(since):
@@ -197,8 +246,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     pair = sub.add_parser("pair")
-    pair.add_argument("--api-url", required=True)
+    pair.add_argument("--url", required=True, help="the dashboard's base URL")
     pair.set_defaults(fn=cmd_pair)
+    sub.add_parser("set-access-token").set_defaults(fn=cmd_set_access_token)
     sub.add_parser("poll").set_defaults(fn=cmd_poll)
     sub.add_parser("push-reports").set_defaults(fn=cmd_push_reports)
     sub.add_parser("status").set_defaults(fn=cmd_status)

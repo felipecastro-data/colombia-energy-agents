@@ -1,0 +1,37 @@
+{
+  "name": "colombia-energy",
+  "version": "0.1.0",
+  "description": "Private Colombia energy market dashboard on Cloudflare Workers, with an Ask queue answered by the agent team on the Mac.",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build && wrangler dev --port 8787 --test-scheduled",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "wrangler types --include-runtime && tsc -p tsconfig.app.json && tsc -p tsconfig.worker.json",
+    "test": "vitest run",
+    "check:xm": "node scripts/xm-check.ts",
+    "db:migrate:local": "wrangler d1 migrations apply colombia-energy --local",
+    "db:migrate:remote": "wrangler d1 migrations apply colombia-energy --remote",
+    "deploy": "npm run build && wrangler d1 migrations apply colombia-energy --remote && wrangler deploy"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261023.1": true
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "chart.js": "4.5.1",
+    "dompurify": "3.4.17",
+    "marked": "18.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5",
+    "wrangler": "^4.156.0"
+  }
+}

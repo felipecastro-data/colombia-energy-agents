@@ -1,0 +1,41 @@
+{
+  // Colombia Energy dashboard: one Worker serves the page (dist/), the owner API, the
+  // Mac bridge API, and refreshes XM data on a cron. Cloudflare Access sits in front of
+  // everything; the Worker also verifies the Access token itself and fails closed.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "colombia-energy",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  // Version preview URLs would be a second, unprotected way in.
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Every request, the page included, passes the Access check in the Worker.
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "colombia-energy",
+      "database_id": "b7b3c128-e050-4551-89f8-b6369753a95a",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    // Each run fetches at most one day from XM (fits the free plan's CPU limit).
+    "crons": ["*/10 * * * *"]
+  },
+  "vars": {
+    "OWNER_EMAIL": "felipe9393@icloud.com",
+    // From Zero Trust: the team domain (e.g. "myteam.cloudflareaccess.com") and the
+    // Access application's AUD tag. Until both are set, every request is refused.
+    "ACCESS_TEAM_DOMAIN": "odd-paper-fda0.cloudflareaccess.com",
+    "ACCESS_AUD": "4ac90f80b5779a7798a53fbaa696ed14e9bb3f6236348421874bda30d1c5fae5",
+    // Question budget per Bogotá day: quick = 1 unit, thorough = 3 units.
+    "DAILY_QUESTION_UNITS": "5"
+  },
+  "observability": { "enabled": true }
+}
