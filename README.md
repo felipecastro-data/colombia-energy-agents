@@ -83,11 +83,17 @@ blocks background jobs from those folders ("Operation not permitted").
 database: https://colombia-energy.colombia-energy.workers.dev. It works from any
 device, even with the Mac off, and can be added to the iPhone home screen.
 
-- **Market dashboard:** spot price (with daily min–max band), generation mix,
-  reservoir level and hydro inflows vs. the historical mean, plus a data table.
+- **3D grid world (Three.js):** month-to-date figures for the chosen month. Each
+  plant type (hydro, thermal, solar, wind, cogeneration) feeds the central energy
+  hub through animated conduits; the hub feeds a substation whose transmission line
+  reaches the city (demand). Click any facility for a card with its figures: hydro
+  adds reservoir level and inflows, every type lists its largest plants. Below:
+  market-wide panels and charts. On phones, a bottom tab bar (World, Trends, Ask,
+  Reports) shows one section at a time.
 - **Its own data refresh:** a cron every 10 minutes fetches one day from XM
   (missing days newest first, then re-fetches the last 4 days every 6 hours, since
-  XM revises them) into the `daily` table, keeping 120 days. One day per run keeps
+  XM revises them) into the `daily` table (daily totals) and `plant_gen` (one JSON
+  row per day with each plant's kWh), keeping 120 days. One day per run keeps
   it inside the free plan's CPU limit. `npm run check:xm -- START END` checks the
   aggregation against the Mac's DuckDB.
 - **Ask the agent team:** questions go to the `questions` table. The Mac

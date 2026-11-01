@@ -1,12 +1,15 @@
-// The four market charts (Chart.js), ported from the Apps Script dashboard.
+// Chart.js charts for the global panels and the facility cards, styled like the rest of
+// the dark dashboard: glowing teal series, faint grids, compact ticks.
 
 import Chart from "chart.js/auto";
-import type { ChartConfiguration, ChartDataset, ChartOptions, Plugin, TooltipItem } from "chart.js";
-import type { DailyRow, NumericColumn } from "../shared/types";
+import type { ChartConfiguration, ChartDataset, ChartOptions, Plugin, ScriptableContext, TooltipItem } from "chart.js";
 import { fmt, shortDate, tickDigits } from "./format";
 
+export const TEAL = "#19d4b4";
+export const AMBER = "#f2c14e";
+
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const charts = new Map<string, Chart>();
+const charts = new Map<HTMLCanvasElement, Chart>();
 
 // Vertical crosshair at the hovered day.
 const crosshair: Plugin = {
@@ -18,9 +21,8 @@ const crosshair: Plugin = {
     const { top, bottom } = chart.chartArea;
     const ctx = chart.ctx;
     ctx.save();
-    ctx.strokeStyle = css("--text-2");
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255,255,255,.25)";
+    ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(x, top);
     ctx.lineTo(x, bottom);
@@ -29,122 +31,130 @@ const crosshair: Plugin = {
   },
 };
 
-type Kind = "line" | "bar";
-type Data = (number | null)[];
+// Soft glow under every line and bar.
+const glow: Plugin = {
+  id: "glow",
+  beforeDatasetsDraw(chart) {
+    chart.ctx.save();
+    chart.ctx.shadowColor = "rgba(25, 212, 180, .45)";
+    chart.ctx.shadowBlur = 10;
+  },
+  afterDatasetsDraw(chart) {
+    chart.ctx.restore();
+  },
+};
 
-interface Opts<T extends Kind> {
+type Kind = "line" | "bar";
+export type Data = (number | null)[];
+
+interface Opts {
+  unit: string;
   digits?: number;
-  stacked?: boolean;
   zero?: boolean;
-  afterBody?: (items: TooltipItem<T>[]) => string;
+  stacked?: boolean;
+  y2?: { unit: string; digits?: number };
+  afterBody?: (index: number) => string;
 }
 
-function baseOptions<T extends Kind>(unit: string, opts: Opts<T> = {}): ChartOptions<T> {
+function options<T extends Kind>(dates: string[], o: Opts): ChartOptions<T> {
+  const tick = { color: css("--muted"), font: { size: 10 } };
+  const unitOf = (axis: string | undefined) => (axis === "y2" ? o.y2!.unit : o.unit);
   const options: ChartOptions<"line"> = {
     responsive: true,
     maintainAspectRatio: false,
-    animation: false,
+    animation: { duration: 500 },
     interaction: { mode: "index", intersect: false },
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: css("--surface-2"), borderColor: css("--border"), borderWidth: 1,
-        titleColor: css("--text"), bodyColor: css("--text"), padding: 8, boxPadding: 4,
-        filter: (item) => item.dataset.label !== "_band",
+        backgroundColor: "rgba(18, 20, 23, .92)", borderColor: "rgba(25, 212, 180, .35)", borderWidth: 1,
+        titleColor: css("--text"), bodyColor: css("--text-2"), padding: 9, boxPadding: 4, usePointStyle: true,
         callbacks: {
-          label: (c) => ` ${c.dataset.label}: ${fmt(c.parsed.y, opts.digits ?? 1)} ${unit}`,
+          title: (items) => (items[0] ? shortDate(dates[items[0].dataIndex] ?? "") : ""),
+          label: (c: TooltipItem<"line">) => {
+            const axis = (c.dataset as { yAxisID?: string }).yAxisID;
+            const digits = axis === "y2" ? (o.y2?.digits ?? 1) : (o.digits ?? 1);
+            return ` ${c.dataset.label}: ${fmt(c.parsed.y, digits)} ${unitOf(axis)}`;
+          },
+          afterBody: (items) => (o.afterBody && items[0] ? o.afterBody(items[0].dataIndex) : ""),
         },
       },
     },
     scales: {
-      x: { stacked: !!opts.stacked, grid: { display: false }, border: { color: css("--border") },
-           ticks: { color: css("--muted"), maxRotation: 0, autoSkipPadding: 16 } },
-      y: { stacked: !!opts.stacked, beginAtZero: !!opts.zero, grid: { color: css("--border") }, border: { display: false },
-           ticks: { color: css("--muted"), callback: (v, _i, ticks) => fmt(Number(v), tickDigits(ticks.map((t) => t.value))) } },
+      x: {
+        stacked: !!o.stacked, grid: { display: false }, border: { color: "rgba(255,255,255,.08)" },
+        ticks: { ...tick, maxRotation: 0, autoSkipPadding: 14, callback: (_v, i) => String(Number((dates[i] ?? "").slice(8))) },
+      },
+      y: {
+        stacked: !!o.stacked, beginAtZero: !!o.zero, grid: { color: "rgba(255,255,255,.05)" }, border: { display: false },
+        ticks: { ...tick, maxTicksLimit: 5, callback: (v, _i, ticks) => fmt(Number(v), tickDigits(ticks.map((t) => t.value))) },
+      },
+      ...(o.y2
+        ? { y2: { position: "right" as const, grid: { display: false }, border: { display: false },
+              ticks: { ...tick, maxTicksLimit: 5, callback: (v: string | number) => fmt(Number(v), o.y2!.digits ?? 0) } } }
+        : {}),
     },
   };
-  if (opts.afterBody) {
-    options.plugins!.tooltip!.callbacks!.afterBody = opts.afterBody as unknown as (items: TooltipItem<"line">[]) => string;
-  }
-  // The options above are valid for both line and bar charts.
   return options as unknown as ChartOptions<T>;
 }
 
-function line(label: string, data: Data, color: string, extra: Partial<ChartDataset<"line", Data>> = {}): ChartDataset<"line", Data> {
+/** Vertical gradient fill from `color` to transparent. */
+function fade(color: string, alpha = 0.35) {
+  return (ctx: ScriptableContext<"line">) => {
+    const { chart } = ctx;
+    const area = chart.chartArea;
+    if (!area) return color + "00";
+    const g = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+    g.addColorStop(0, color + Math.round(alpha * 255).toString(16).padStart(2, "0"));
+    g.addColorStop(1, color + "00");
+    return g;
+  };
+}
+
+export function line(label: string, data: Data, color: string, extra: Partial<ChartDataset<"line", Data>> = {}): ChartDataset<"line", Data> {
   return {
     type: "line", label, data, borderColor: color, backgroundColor: color, borderWidth: 2,
-    pointRadius: 0, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBorderColor: css("--surface"),
-    tension: 0.25, spanGaps: true, ...extra,
+    pointRadius: 0, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBorderColor: "#111",
+    tension: 0.35, spanGaps: true, ...extra,
   };
 }
 
-function bar(label: string, data: Data, color: string): ChartDataset<"bar", Data> {
+export function area(label: string, data: Data, color: string, extra: Partial<ChartDataset<"line", Data>> = {}) {
+  return line(label, data, color, { fill: "origin", backgroundColor: fade(color) as unknown as string, ...extra });
+}
+
+export function bars(label: string, data: Data, color: string, extra: Partial<ChartDataset<"bar", Data>> = {}): ChartDataset<"bar", Data> {
   return {
-    type: "bar", label, data, backgroundColor: color, borderColor: css("--surface"),
-    borderWidth: { top: 2 }, borderSkipped: "start", borderRadius: 2, barPercentage: 1, categoryPercentage: 0.8,
+    type: "bar", label, data, borderRadius: 3, barPercentage: 0.55, categoryPercentage: 0.9,
+    backgroundColor: ((ctx: ScriptableContext<"bar">) => {
+      const area = ctx.chart.chartArea;
+      if (!area) return color;
+      const g = ctx.chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+      g.addColorStop(0, color);
+      g.addColorStop(1, color + "22");
+      return g;
+    }) as unknown as string,
+    ...extra,
   };
 }
 
-function draw<T extends Kind>(id: string, config: ChartConfiguration<T, Data, string>) {
-  charts.get(id)?.destroy();
-  const canvas = document.getElementById("c-" + id) as HTMLCanvasElement;
-  charts.set(id, new Chart(canvas, { ...config, plugins: [crosshair as Plugin<T>] }) as unknown as Chart);
+export function draw(canvas: HTMLCanvasElement, dates: string[], datasets: ChartDataset<Kind, Data>[], o: Opts) {
+  charts.get(canvas)?.destroy();
+  const config = {
+    type: "line",
+    data: { labels: dates, datasets },
+    options: options<"line">(dates, o),
+    plugins: [crosshair, glow],
+  } as unknown as ChartConfiguration<"line", Data, string>;
+  charts.set(canvas, new Chart(canvas, config) as unknown as Chart);
 }
 
-export function renderCharts(rows: DailyRow[]) {
-  const labels = rows.map((r) => shortDate(r.date));
-  const col = (k: NumericColumn) => rows.map((r) => r[k]);
-  const s1 = css("--series-1");
-
-  draw("price", {
-    type: "line",
-    data: {
-      labels,
-      datasets: [
-        line("_band", col("price_max"), "transparent", { pointHoverRadius: 0, fill: "+1", backgroundColor: s1 + "33" }),
-        line("_band", col("price_min"), "transparent", { pointHoverRadius: 0 }),
-        line("Average", col("price_avg"), s1),
-      ],
-    },
-    options: baseOptions<"line">("COP/kWh", {
-      digits: 0,
-      afterBody: (items) => {
-        const r = rows[items[0]?.dataIndex ?? -1];
-        return !r || r.price_min === null ? "" : ` Range: ${fmt(r.price_min)}–${fmt(r.price_max)} COP/kWh`;
-      },
-    }),
-  });
-
-  const other = rows.map((r) => (r.wind_gwh ?? 0) + (r.cogen_gwh ?? 0) + (r.other_gwh ?? 0));
-  draw("mix", {
-    type: "bar",
-    data: {
-      labels,
-      datasets: [
-        bar("Hydro", col("hydro_gwh"), css("--series-1")),
-        bar("Thermal", col("thermal_gwh"), css("--series-2")),
-        bar("Solar", col("solar_gwh"), css("--series-3")),
-        bar("Other", other, css("--series-4")),
-      ],
-    },
-    options: baseOptions("GWh", { stacked: true, zero: true }),
-  });
-
-  draw("reservoir", {
-    type: "line",
-    data: { labels, datasets: [line("Reservoir level", col("reservoir_pct"), s1)] },
-    options: baseOptions("%"),
-  });
-
-  draw("inflows", {
-    type: "line",
-    data: {
-      labels,
-      datasets: [
-        line("Inflows", col("inflows_gwh"), s1),
-        line("Historical mean", col("inflows_mean_gwh"), css("--reference"), { borderDash: [6, 4], pointHoverRadius: 0 }),
-      ],
-    },
-    options: baseOptions("GWh", { zero: true }),
-  });
+/** Destroy charts whose canvases left the page (closed cards). */
+export function sweep() {
+  for (const [canvas, chart] of charts) {
+    if (!canvas.isConnected) {
+      chart.destroy();
+      charts.delete(canvas);
+    }
+  }
 }

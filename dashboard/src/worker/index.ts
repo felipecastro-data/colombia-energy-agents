@@ -10,7 +10,9 @@
  */
 
 import { DAILY_COLUMNS } from "../shared/types.ts";
-import type { Budget, DashboardResponse, MacStatus, Question, QuestionsResponse, Report } from "../shared/types.ts";
+import type {
+  Budget, DashboardResponse, MacStatus, MonthPlants, Question, QuestionsResponse, Report, ReportSummary,
+} from "../shared/types.ts";
 import { sameHex, sha256Hex, verifyAccess } from "./access.ts";
 import type { AccessClaims } from "./access.ts";
 import { budgetError, MODE_UNITS, parseMode } from "./budget.ts";
@@ -101,11 +103,46 @@ async function questions(env: Env): Promise<QuestionsResponse> {
 
 async function dashboard(env: Env): Promise<DashboardResponse> {
   const { results } = await env.DB.prepare(`SELECT ${DAILY_COLUMNS.join(", ")} FROM daily ORDER BY date`).all();
+  const reports = await env.DB.prepare("SELECT name, updated_at FROM reports ORDER BY updated_at DESC LIMIT 50")
+    .all<ReportSummary>();
   return {
     ...(await questions(env)),
     daily: results as DashboardResponse["daily"],
     last_refresh: await getState(env.DB, "last_refresh"),
+    reports: reports.results,
   };
+}
+
+const TOP_PLANTS = 6;
+
+/** Generation per plant type over a month (yyyy-mm), with each type's largest plants. */
+async function monthPlants(env: Env, month: string): Promise<MonthPlants> {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400, "bad month");
+  const [first, last] = [month + "-01", month + "-31"];
+  // Summed in SQLite, so the Worker never parses a month of per-plant JSON itself.
+  const [rows, days] = await env.DB.batch([
+    env.DB.prepare(
+      `WITH g AS (
+         SELECT j.key AS code, sum(j.value) AS kwh FROM plant_gen p, json_each(p.gen) j
+         WHERE p.date BETWEEN ?1 AND ?2 GROUP BY j.key HAVING sum(j.value) > 0),
+       t AS (
+         SELECT g.code, coalesce(pl.name, g.code) AS name, coalesce(upper(pl.type), 'OTHER') AS type, g.kwh
+         FROM g LEFT JOIN plants pl ON pl.code = g.code),
+       r AS (
+         SELECT *, row_number() OVER (PARTITION BY type ORDER BY kwh DESC) AS rn,
+           count(*) OVER (PARTITION BY type) AS plants, sum(kwh) OVER (PARTITION BY type) AS type_kwh
+         FROM t)
+       SELECT type, code, name, kwh, plants, type_kwh FROM r WHERE rn <= ?3 ORDER BY type, kwh DESC`,
+    ).bind(first, last, TOP_PLANTS),
+    env.DB.prepare("SELECT count(*) AS n FROM plant_gen WHERE date BETWEEN ?1 AND ?2").bind(first, last),
+  ]);
+  const out: MonthPlants = { month, days: Number((days?.results[0] as { n?: number } | undefined)?.n ?? 0), types: {} };
+  type Row = { type: string; code: string; name: string; kwh: number; plants: number; type_kwh: number };
+  for (const r of (rows?.results ?? []) as Row[]) {
+    const t = (out.types[r.type] ??= { plants: r.plants, gwh: r.type_kwh / 1e6, top: [] });
+    t.top.push({ code: r.code, name: r.name, gwh: r.kwh / 1e6 });
+  }
+  return out;
 }
 
 async function ask(req: Request, env: Env): Promise<Question> {
@@ -138,6 +175,7 @@ async function ownerApi(req: Request, env: Env, path: string): Promise<Response>
   if (path === "/api/dashboard") return json(await dashboard(env));
   if (path === "/api/questions") return json(await questions(env));
   if (path === "/api/ask") return json(await ask(req, env));
+  if (path.startsWith("/api/month/")) return json(await monthPlants(env, path.slice("/api/month/".length)));
   if (path.startsWith("/api/reports/")) return json(await report(env, decodeURIComponent(path.slice("/api/reports/".length))));
   throw new HttpError(404, "not found");
 }

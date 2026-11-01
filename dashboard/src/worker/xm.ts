@@ -31,6 +31,9 @@ export interface XmItem {
 export type XmItems = Record<string, XmItem[]>;
 /** Plant code -> type (HIDRAULICA, TERMICA, SOLAR, EOLICA, COGENERADOR, ...). */
 export type PlantTypes = Record<string, string>;
+export interface Plant { type: string; name: string }
+/** Plant code -> type and name. */
+export type Plants = Record<string, Plant>;
 
 const PLANT_TYPE_COLUMN: Record<string, NumericColumn> = {
   HIDRAULICA: "hydro_gwh",
@@ -91,7 +94,7 @@ export function aggregateDaily(items: XmItems, plantTypes: PlantTypes): DailyRow
     const gwh = gen.get(item.Date) ?? {};
     gen.set(item.Date, gwh);
     for (const ent of item.HourlyEntities ?? []) {
-      const col = PLANT_TYPE_COLUMN[plantTypes[String(ent.Values.code)] ?? ""] ?? "other_gwh";
+      const col = PLANT_TYPE_COLUMN[(plantTypes[String(ent.Values.code)] ?? "").toUpperCase()] ?? "other_gwh";
       gwh[col] = (gwh[col] ?? 0) + sum(hourValues(ent.Values)) / 1e6;
     }
   }
@@ -127,14 +130,33 @@ export function emptyRow(date: string, partial: Partial<DailyRow> = {}): DailyRo
   return row;
 }
 
-/** Plant types from XM's ListadoRecursos response. */
-export function parsePlantTypes(data: { Items?: { ListEntities?: { Values: Values }[] }[] }): PlantTypes {
-  const types: PlantTypes = {};
+/** kWh generated per plant on `date`, from the Gene items (rounded to whole kWh). */
+export function plantGeneration(items: XmItems, date: string): Record<string, number> {
+  const kwh: Record<string, number> = {};
+  for (const item of items.Gene ?? []) {
+    if (item.Date !== date) continue;
+    for (const ent of item.HourlyEntities ?? []) {
+      const code = String(ent.Values.code ?? "");
+      if (code) kwh[code] = (kwh[code] ?? 0) + sum(hourValues(ent.Values));
+    }
+  }
+  for (const code of Object.keys(kwh)) kwh[code] = Math.round(kwh[code] ?? 0);
+  return kwh;
+}
+
+/**
+ * Plants from XM's ListadoRecursos response. Types are upper-cased: XM lists some
+ * solar plants as "Solar".
+ */
+export function parsePlants(data: { Items?: { ListEntities?: { Values: Values }[] }[] }): Plants {
+  const plants: Plants = {};
   for (const item of data.Items ?? []) {
     const v = item.ListEntities?.[0]?.Values;
-    if (v && v.Code) types[String(v.Code)] = String(v.Type ?? "");
+    if (v && v.Code) {
+      plants[String(v.Code)] = { type: String(v.Type ?? "").toUpperCase(), name: String(v.Name ?? v.Code).trim() };
+    }
   }
-  return types;
+  return plants;
 }
 
 // ---- fetching -------------------------------------------------------------------
@@ -183,6 +205,6 @@ export async function fetchDay(date: string, fetchFn: Fetch = fetch): Promise<Xm
   return items;
 }
 
-export async function fetchPlantTypes(fetchFn: Fetch = fetch): Promise<PlantTypes> {
-  return parsePlantTypes(await xmPost("lists", { MetricId: "ListadoRecursos" }, fetchFn));
+export async function fetchPlants(fetchFn: Fetch = fetch): Promise<Plants> {
+  return parsePlants(await xmPost("lists", { MetricId: "ListadoRecursos" }, fetchFn));
 }

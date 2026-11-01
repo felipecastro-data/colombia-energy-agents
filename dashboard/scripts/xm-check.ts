@@ -4,7 +4,7 @@
 
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { aggregateDaily, fetchPlantTypes, xmPost, XM_METRICS } from "../src/worker/xm.ts";
+import { aggregateDaily, fetchPlants, xmPost, XM_METRICS } from "../src/worker/xm.ts";
 import type { XmItem, XmItems } from "../src/worker/xm.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -15,7 +15,8 @@ const items: XmItems = {};
 for (const [metric, entity, endpoint] of XM_METRICS) {
   items[metric] = (await xmPost<{ Items?: XmItem[] }>(endpoint, { MetricId: metric, StartDate: start, EndDate: end, Entity: entity })).Items ?? [];
 }
-const rows = aggregateDaily(items, await fetchPlantTypes());
+const plants = await fetchPlants();
+const rows = aggregateDaily(items, Object.fromEntries(Object.entries(plants).map(([code, p]) => [code, p.type])));
 
 const sql = `
   SELECT p.date::VARCHAR AS date, round(p.avg_cop_kwh, 2) AS price_avg, round(d.demand_gwh, 3) AS demand_gwh,

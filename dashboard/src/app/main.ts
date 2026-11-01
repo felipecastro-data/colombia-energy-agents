@@ -1,241 +1,203 @@
-// Dashboard page: market tiles, charts and table, plus the Ask panel.
+// Dashboard page: the 3D grid world for the selected month, its frosted cards, the
+// market-wide panels and the Ask chat. On phones a bottom tab bar switches sections.
 
-import DOMPurify from "dompurify";
-import { marked } from "marked";
-import type { Budget, DailyRow, DashboardResponse, MacStatus, Mode, Question, QuestionStatus } from "../shared/types";
+import type { DashboardResponse, MonthPlants } from "../shared/types";
 import * as api from "./api";
-import { renderCharts } from "./charts";
-import { ago, fmt, latestComplete, shortDate, windowed } from "./format";
+import { renderBudget, renderMac, renderQuestions, renderReports, startPolling, wireAsk } from "./ask";
+import { renderCard } from "./cards";
+import { $, el } from "./dom";
+import { ago, fmt, shortDate } from "./format";
+import { icon } from "./icons";
+import { availableMonths, completeRows, defaultMonth, monthLabel, monthStats, SOURCES } from "./metrics";
+import type { MonthStats } from "./metrics";
+import { renderPanels } from "./panels";
+import { bogotaToday } from "./time";
+import type { NodeKey, World, WorldLabel } from "./world/world";
 import "./styles.css";
 
-function $<T extends HTMLElement = HTMLElement>(sel: string): T {
-  const el = document.querySelector<T>(sel);
-  if (!el) throw new Error("missing element " + sel);
-  return el;
-}
+const state: {
+  data: DashboardResponse | null;
+  month: string | null;
+  stats: MonthStats | null;
+  plants: Map<string, MonthPlants>;
+  loadingMonth: string | null;
+  selected: NodeKey | null;
+  world: World | null;
+} = { data: null, month: null, stats: null, plants: new Map(), loadingMonth: null, selected: null, world: null };
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
-}
+// ---- world -----------------------------------------------------------------------------
 
-/** Markdown from the agents, sanitized. */
-function setMarkdown(node: HTMLElement, markdown: string) {
-  node.innerHTML = DOMPurify.sanitize(marked.parse(markdown, { async: false }));
-}
-
-const state: { data: DashboardResponse | null; days: number; poll: number | undefined; budget: Budget | null } = {
-  data: null, days: 90, poll: undefined, budget: null,
-};
-
-// ---- market data ------------------------------------------------------------------
-
-function renderTiles(rows: DailyRow[]) {
-  const i = latestComplete(rows);
-  const r = rows[i];
-  const prev = rows.slice(Math.max(0, i - 7), i);
-  const avg = (k: "price_avg" | "demand_gwh") => (prev.length ? prev.reduce((a, x) => a + (x[k] ?? 0), 0) / prev.length : null);
-  const delta = (now: number | null | undefined, base: number | null, unit: string) =>
-    now === null || now === undefined || base === null ? "" : `${now >= base ? "▲" : "▼"} ${fmt(Math.abs(now - base), 1)}${unit} vs prior 7-day avg`;
-  const genTotal = r ? (["hydro_gwh", "thermal_gwh", "solar_gwh", "wind_gwh", "cogen_gwh", "other_gwh"] as const)
-    .reduce((a, k) => a + (r[k] ?? 0), 0) : 0;
-  const hydroShare = r && genTotal ? ((r.hydro_gwh ?? 0) / genTotal) * 100 : null;
-  const resDay = [...rows].reverse().find((x) => x.reservoir_pct !== null);
-  const day = r ? shortDate(r.date) : "";
-  const tiles: [string, string, string, string][] = [
-    ["Spot price · " + day, fmt(r?.price_avg, 0), "COP/kWh", delta(r?.price_avg, avg("price_avg"), "")],
-    ["Demand · " + day, fmt(r?.demand_gwh, 1), "GWh", delta(r?.demand_gwh, avg("demand_gwh"), " GWh")],
-    ["Reservoirs · " + (resDay ? shortDate(resDay.date) : ""), fmt(resDay?.reservoir_pct, 1), "%", "of useful capacity"],
-    ["Hydro share · " + day, fmt(hydroShare, 1), "%", "of generation that day"],
+function worldLabels(s: MonthStats): WorldLabel[] {
+  const gwh = (v: number) => `${fmt(v, v < 100 ? 1 : 0)} GWh`;
+  const labels: WorldLabel[] = [
+    { key: "hub", title: "Total energy", abbr: "Total", color: "#19d4b4", short: gwh(s.gen),
+      rows: [["Generated", gwh(s.gen)], ["Renewables", `${fmt(s.renewableShare, 0)}%`]] },
+    { key: "grid", title: "Substation", abbr: "Grid", color: "#19d4b4", short: `${fmt(s.priceAvg, 0)} COP`,
+      rows: [["Spot price", `${fmt(s.priceAvg, 0)} COP/kWh`], ["Gen − demand", `${s.balance >= 0 ? "+" : ""}${fmt(s.balance, 0)} GWh`]] },
+    { key: "city", title: "Demand", abbr: "Demand", color: "#f2c14e", short: gwh(s.demand),
+      rows: [["Real demand", gwh(s.demand)], ["Peak day", s.peakDemand ? `${fmt(s.peakDemand.value, 1)} GWh` : "–"]] },
   ];
-  $("#tiles").replaceChildren(...tiles.map(([label, value, unit, note]) => {
-    const card = el("div", "card tile");
-    const v = el("div", "value", value);
-    v.append(el("span", "unit", unit));
-    card.append(el("div", "label", label), v, el("div", "note", note));
-    return card;
-  }));
+  for (const info of SOURCES) {
+    const src = s.sources[info.key];
+    const share = `${fmt(src.share, src.share < 1 ? 2 : 1)}%`;
+    labels.push({
+      key: info.key, title: info.label, abbr: info.key === "cogen" ? "Cogen" : info.label, color: info.color,
+      short: `${fmt(src.share, src.share < 10 ? 1 : 0)}%`,
+      rows: info.key === "hydro"
+        ? [["Generated", gwh(src.gwh)], ["Reservoir", `${fmt(s.reservoir.end, 1)}%`]]
+        : [["Generated", gwh(src.gwh)], ["Share", share]],
+    });
+  }
+  return labels;
 }
 
-function renderTable(rows: DailyRow[]) {
-  const last = latestComplete(rows);
-  const cols: [keyof DailyRow, string, number][] = [
-    ["date", "Date", 0], ["price_avg", "Price COP/kWh", 0], ["demand_gwh", "Demand GWh", 1],
-    ["hydro_gwh", "Hydro GWh", 1], ["thermal_gwh", "Thermal GWh", 1], ["solar_gwh", "Solar GWh", 1],
-    ["reservoir_pct", "Reservoir %", 1], ["inflows_gwh", "Inflows GWh", 1], ["co2_g_kwh", "gCO₂e/kWh", 0],
-  ];
-  const table = el("table");
-  const head = el("tr");
-  head.append(...cols.map(([, label]) => el("th", "", label)));
-  table.append(el("thead"), el("tbody"));
-  table.tHead!.append(head);
-  rows.forEach((r, i) => {
-    const prelim = i > last;
-    const tr = el("tr", prelim ? "prelim" : "");
-    tr.append(...cols.map(([k, , d]) =>
-      el("td", "", k === "date" ? r.date + (prelim ? " (preliminary)" : "") : fmt(r[k] as number | null, d))));
-    table.tBodies[0]!.prepend(tr);
+function updateWorld() {
+  const s = state.stats;
+  if (!state.world || !s) return;
+  const shares: Partial<Record<NodeKey, number>> = { hub: 1, grid: 0.8, city: 0.8 };
+  for (const info of SOURCES) shares[info.key] = s.sources[info.key].share / 100;
+  state.world.setData(shares, s.reservoir.end, worldLabels(s));
+}
+
+async function startWorld() {
+  const host = $("#world");
+  try {
+    const { World } = await import("./world/world");
+    const world = new World(host);
+    world.onSelect = (key) => (key ? openCard(key) : closeCard());
+    state.world = world;
+    updateWorld();
+    if (state.selected) world.select(state.selected);
+  } catch (e) {
+    console.error(e);
+    const msg = $("#world-msg");
+    msg.hidden = false;
+    msg.textContent = "The 3D view needs WebGL, which this browser could not start. The figures below still work.";
+  }
+}
+
+// ---- cards -----------------------------------------------------------------------------
+
+function openCard(key: NodeKey) {
+  if (!state.stats) return;
+  state.selected = key;
+  state.world?.select(key);
+  const card = $("#card");
+  renderCard(card, key, {
+    stats: state.stats,
+    plants: state.month ? (state.plants.get(state.month) ?? null) : null,
+    plantsLoading: state.loadingMonth === state.month,
+    onClose: closeCard,
+    onPick: openCard,
   });
-  $("#table").replaceChildren(table);
+  card.hidden = false;
+  card.scrollTop = 0;
+  document.body.classList.add("card-open");
+}
+
+function closeCard() {
+  state.selected = null;
+  state.world?.select(null);
+  $("#card").hidden = true;
+  document.body.classList.remove("card-open");
+}
+
+// ---- month ---------------------------------------------------------------------------------
+
+async function loadPlants(month: string) {
+  if (state.plants.has(month)) return;
+  state.loadingMonth = month;
+  try {
+    state.plants.set(month, await api.getMonth(month));
+  } catch (e) {
+    console.error(e);
+  } finally {
+    if (state.loadingMonth === month) state.loadingMonth = null;
+  }
+  if (state.month === month) render();
 }
 
 function render() {
-  if (!state.data) return;
-  const rows = windowed(state.data.daily, state.days);
-  const empty = $("#empty");
-  empty.hidden = rows.length > 0;
-  empty.textContent = "No market data yet: the first XM backfill runs in the background, newest days first. Check back in a few minutes.";
-  renderTiles(rows);
-  renderCharts(rows);
-  renderTable(rows);
+  if (!state.data || !state.month) return;
+  const stats = monthStats(state.data.daily, state.month);
+  state.stats = stats;
+  renderPanels(stats, state.plants.get(state.month) ?? null, openCard);
+  updateWorld();
+  if (state.selected) openCard(state.selected);
+  const through = stats.through ? shortDate(stats.through) : "–";
+  $("#updated").textContent = `${monthLabel(state.month)} · month to date through ${through} · XM refreshed ${ago(state.data.last_refresh)}`;
 }
 
-// ---- Ask panel ---------------------------------------------------------------------
-
-function selectedMode(): Mode {
-  return ($("#mode").querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.dataset.mode as Mode) ?? "quick";
+function setMonth(month: string) {
+  state.month = month;
+  render();
+  void loadPlants(month);
 }
 
-function renderMac(mac: MacStatus) {
-  const online = !!mac.last_seen && Date.now() - new Date(mac.last_seen).getTime() < 3 * 60 * 1000;
-  const label = !mac.paired ? "Mac not paired" : online ? "✓ Mac online" : "Mac offline · seen " + ago(mac.last_seen);
-  const dot = el("span", "dot" + (online ? " on" : ""));
-  $("#mac").replaceChildren(dot, el("span", "", label));
-  $("#ask-hint").textContent = !mac.paired ? "Pair your Mac to get answers (see README)."
-    : online ? "Your Mac picks up questions within about a minute. A quick answer takes 1–3 minutes."
-    : "Your Mac is off or asleep: questions wait in the queue and run when it is back.";
-}
-
-function renderBudget(budget: Budget) {
-  state.budget = budget;
-  const left = Math.max(0, budget.limit - budget.used);
-  const cost = budget.cost[selectedMode()];
-  $("#budget").textContent = `${left} of ${budget.limit} question units left today · Quick ${budget.cost.quick}, Thorough ${budget.cost.thorough}`;
-  $<HTMLButtonElement>("#ask").disabled = cost > left;
-}
-
-const STATUS: Record<QuestionStatus, [string, string]> = {
-  queued: ["⏳", "Queued"], running: ["⚙️", "Working…"], done: ["✓", "Answered"], failed: ["✕", "Failed"],
-};
-
-function renderQuestions(qs: Question[]) {
-  if (!qs.length) {
-    $("#qlist").replaceChildren(el("li", "hint", "No questions yet."));
-    return;
-  }
-  $("#qlist").replaceChildren(...qs.map((q) => {
-    const li = el("li", "q");
-    const [icon, label] = STATUS[q.status] ?? ["•", q.status];
-    const meta = el("div", "meta");
-    meta.append(
-      el("span", "status " + q.status, `${icon} ${label}`),
-      el("span", "", [q.mode === "thorough" ? "Thorough" : "Quick", ago(q.asked_at),
-        q.duration_s ? fmt(q.duration_s) + "s" : "", q.cost_usd ? "≈$" + fmt(q.cost_usd, 2) + " API-equiv." : ""]
-        .filter(Boolean).join(" · ")),
-    );
-    li.append(el("div", "text", q.question), meta);
-    if (q.answer) {
-      const answer = el("div", "answer md");
-      setMarkdown(answer, q.answer);
-      li.append(answer);
-    }
-    if (q.error) li.append(el("div", "err", q.error));
-    if (q.report_name) {
-      const link = el("button", "link", "Open full report →");
-      link.addEventListener("click", () => openReport(q.report_name!));
-      li.append(link);
-    }
-    return li;
+function fillMonths(months: string[], selected: string) {
+  const select = $<HTMLSelectElement>("#month");
+  select.replaceChildren(...months.map((m) => {
+    const o = el("option", "", monthLabel(m));
+    o.value = m;
+    o.selected = m === selected;
+    return o;
   }));
 }
 
-async function openReport(name: string) {
-  const dlg = $<HTMLDialogElement>("#report");
-  const body = $("#report-body");
-  $("#report-title").textContent = name;
-  body.replaceChildren(el("p", "hint", "Loading…"));
-  dlg.showModal();
-  try {
-    setMarkdown(body, (await api.getReport(name)).markdown);
-  } catch (e) {
-    body.replaceChildren(el("p", "err", e instanceof Error ? e.message : String(e)));
-  }
+// ---- chrome --------------------------------------------------------------------------------
+
+function wireChrome() {
+  $("#month").addEventListener("change", (e) => setMonth((e.target as HTMLSelectElement).value));
+  $("#zin").append(icon("plus", 16));
+  $("#zout").append(icon("minus", 16));
+  $("#zreset").append(icon("target", 16));
+  $("#zin").addEventListener("click", () => state.world?.zoom(1.25));
+  $("#zout").addEventListener("click", () => state.world?.zoom(0.8));
+  $("#zreset").addEventListener("click", () => state.world?.reset());
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$<HTMLDialogElement>("#report").open) closeCard();
+  });
+  const bar = $("#tabbar");
+  bar.querySelectorAll<HTMLElement>("[data-icon]").forEach((s) => s.append(icon(s.dataset.icon!, 20)));
+  bar.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>("button[data-tab]");
+    if (!b) return;
+    document.body.dataset.tab = b.dataset.tab!;
+    bar.querySelectorAll("button").forEach((x) => x.toggleAttribute("aria-current", x === b));
+    if (b.dataset.tab !== "world") closeCard();
+    window.scrollTo({ top: 0 });
+  });
+  const tick = () => {
+    $("#clock").textContent = new Date().toLocaleString("en-US", {
+      timeZone: "America/Bogota", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    }) + " COT";
+  };
+  tick();
+  setInterval(tick, 30_000);
 }
-
-async function submitQuestion() {
-  const text = $<HTMLTextAreaElement>("#q").value.trim();
-  $("#ask-err").textContent = "";
-  if (!text) return;
-  const button = $<HTMLButtonElement>("#ask");
-  button.disabled = true;
-  try {
-    await api.ask(text, selectedMode());
-    $<HTMLTextAreaElement>("#q").value = "";
-  } catch (e) {
-    $("#ask-err").textContent = e instanceof Error ? e.message : String(e);
-  } finally {
-    button.disabled = false;
-    await refreshQuestions().catch(() => {});
-  }
-}
-
-async function refreshQuestions() {
-  window.clearTimeout(state.poll);
-  try {
-    const r = await api.getQuestions();
-    renderMac(r.mac);
-    renderBudget(r.budget);
-    renderQuestions(r.questions);
-    const busy = r.questions.some((q) => q.status === "queued" || q.status === "running");
-    state.poll = window.setTimeout(() => void refreshQuestions(), busy ? 15000 : 60000);
-  } catch (e) {
-    state.poll = window.setTimeout(() => void refreshQuestions(), 60000);
-    throw e;
-  }
-}
-
-// ---- wiring ------------------------------------------------------------------------
-
-function pressOnly(group: HTMLElement, target: Element) {
-  group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === target)));
-}
-
-$("#range").addEventListener("click", (e) => {
-  const b = (e.target as Element).closest<HTMLButtonElement>("button");
-  if (!b || !state.data) return;
-  state.days = Number(b.dataset.days);
-  pressOnly($("#range"), b);
-  render();
-});
-$("#mode").addEventListener("click", (e) => {
-  const b = (e.target as Element).closest("button");
-  if (!b) return;
-  pressOnly($("#mode"), b);
-  if (state.budget) renderBudget(state.budget);
-});
-$("#ask").addEventListener("click", () => void submitQuestion());
-$("#q").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submitQuestion();
-});
-$("#report-close").addEventListener("click", () => $<HTMLDialogElement>("#report").close());
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && state.data) void refreshQuestions().catch(() => {});
-});
 
 async function load() {
+  wireChrome();
+  wireAsk();
   const data = await api.getDashboard();
   state.data = data;
-  const days = data.daily.filter((r) => r.price_avg !== null).length;
-  $("#updated").textContent = `XM public data · refreshed ${ago(data.last_refresh)} · ${days} days stored`;
   $("#loading").hidden = true;
   $("#app").hidden = false;
   renderMac(data.mac);
   renderBudget(data.budget);
   renderQuestions(data.questions);
-  render();
-  state.poll = window.setTimeout(() => void refreshQuestions().catch(() => {}), 60000);
+  renderReports(data.reports);
+  startPolling();
+
+  const { rows } = completeRows(data.daily);
+  const month = defaultMonth(rows, bogotaToday());
+  if (month) {
+    fillMonths(availableMonths(rows), month);
+    setMonth(month);
+  } else {
+    $("#updated").textContent = "No market data yet: the first XM backfill runs in the background. Check back in a few minutes.";
+  }
+  void startWorld();
 }
 
 load().catch((e: unknown) => {

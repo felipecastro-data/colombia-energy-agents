@@ -2,7 +2,7 @@
 // API calls with a redirect to its login page, which fetch can't follow; reloading the
 // page sends the browser through the login instead.
 
-import type { DashboardResponse, Mode, Question, QuestionsResponse, Report } from "../shared/types";
+import type { DashboardResponse, Mode, MonthPlants, Question, QuestionsResponse, Report } from "../shared/types";
 
 const RELOAD_KEY = "access-reload-at";
 
@@ -28,6 +28,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const getDashboard = () => call<DashboardResponse>("/api/dashboard");
 export const getQuestions = () => call<QuestionsResponse>("/api/questions");
+export const getMonth = (month: string) => call<MonthPlants>("/api/month/" + encodeURIComponent(month));
 export const getReport = (name: string) => call<Report>("/api/reports/" + encodeURIComponent(name));
 export const ask = (question: string, mode: Mode) =>
   call<Question>("/api/ask", {

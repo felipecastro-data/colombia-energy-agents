@@ -7,7 +7,7 @@
 
 import { DAILY_COLUMNS } from "../shared/types.ts";
 import type { DailyRow } from "../shared/types.ts";
-import { aggregateDaily, emptyRow, fetchDay, fetchPlantTypes } from "./xm.ts";
+import { aggregateDaily, emptyRow, fetchDay, fetchPlants, plantGeneration } from "./xm.ts";
 import type { PlantTypes } from "./xm.ts";
 import { addDays, bogotaDate } from "./time.ts";
 
@@ -71,19 +71,25 @@ function upsertDaily(db: D1Database, row: DailyRow, fetchedAt: string) {
 /** Do one unit of refresh work. Returns what was done, for logs and tests. */
 export async function refreshOnce(db: D1Database, now = new Date()): Promise<Work> {
   const start = addDays(bogotaDate(now), -BACKFILL_DAYS - 1);
-  const { results } = await db.prepare("SELECT date, fetched_at FROM daily WHERE date >= ?1").bind(start)
-    .all<{ date: string; fetched_at: string }>();
+  // A day without its per-plant row counts as missing, so days stored before plant_gen
+  // existed are fetched again.
+  const { results } = await db.prepare(
+    "SELECT d.date, d.fetched_at FROM daily d JOIN plant_gen p ON p.date = d.date WHERE d.date >= ?1",
+  ).bind(start).all<{ date: string; fetched_at: string }>();
   const work = pickWork(now, new Map(results.map((r) => [r.date, r.fetched_at])), await getState(db, "plants_fetched_at"));
   if (!work) return null;
   try {
     if (work.kind === "plants") {
-      const types = await fetchPlantTypes();
-      const codes = Object.keys(types);
+      const plants = await fetchPlants();
+      const codes = Object.keys(plants);
       if (!codes.length) throw new Error("XM returned no plants");
       // One statement for all plants: the free plan allows only 50 D1 queries per run.
       await db.batch([
         db.prepare("DELETE FROM plants"),
-        db.prepare("INSERT INTO plants (code, type) SELECT key, value FROM json_each(?1)").bind(JSON.stringify(types)),
+        db.prepare(
+          "INSERT INTO plants (code, type, name) " +
+            "SELECT key, json_extract(value, '$.type'), json_extract(value, '$.name') FROM json_each(?1)",
+        ).bind(JSON.stringify(plants)),
       ]);
       await setState(db, "plants_fetched_at", now.toISOString());
       await log(db, "plants", codes.length, "ok");
@@ -92,7 +98,11 @@ export async function refreshOnce(db: D1Database, now = new Date()): Promise<Wor
       const plants = await db.prepare("SELECT code, type FROM plants").all<{ code: string; type: string }>();
       const types: PlantTypes = Object.fromEntries(plants.results.map((p) => [p.code, p.type]));
       const row = aggregateDaily(items, types).find((r) => r.date === work.date) ?? emptyRow(work.date);
-      await upsertDaily(db, row, now.toISOString()).run();
+      await db.batch([
+        upsertDaily(db, row, now.toISOString()),
+        db.prepare("INSERT INTO plant_gen (date, gen) VALUES (?1, ?2) ON CONFLICT (date) DO UPDATE SET gen = ?2")
+          .bind(work.date, JSON.stringify(plantGeneration(items, work.date))),
+      ]);
       await setState(db, "last_refresh", now.toISOString());
       await log(db, "day", 1, "ok", work.date + (row.price_avg === null ? " (no price yet)" : ""));
     }

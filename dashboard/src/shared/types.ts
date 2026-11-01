@@ -45,9 +45,38 @@ export interface QuestionsResponse {
   budget: Budget;
 }
 
+export interface ReportSummary {
+  name: string;
+  updated_at: string;
+}
+
 export interface DashboardResponse extends QuestionsResponse {
   daily: DailyRow[];
   last_refresh: string | null;
+  reports: ReportSummary[];
+}
+
+export interface PlantGen {
+  code: string;
+  name: string;
+  gwh: number;
+}
+
+/** One plant type's generation over a month. */
+export interface TypePlants {
+  /** Plants that generated anything. */
+  plants: number;
+  gwh: number;
+  /** Largest plants first. */
+  top: PlantGen[];
+}
+
+export interface MonthPlants {
+  month: string;
+  /** Days of the month with per-plant data. */
+  days: number;
+  /** Keyed by upper-case plant type (HIDRAULICA, TERMICA, ...); OTHER for unknown plants. */
+  types: Record<string, TypePlants>;
 }
 
 export interface Report {

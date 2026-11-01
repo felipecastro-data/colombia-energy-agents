@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregateDaily, emptyRow, parsePlantTypes, xmPost } from "./xm.ts";
+import { aggregateDaily, emptyRow, parsePlants, plantGeneration, xmPost } from "./xm.ts";
 
 const hours = (v: number) => Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`Hour${String(i + 1).padStart(2, "0")}`, v]));
 
@@ -56,10 +56,35 @@ describe("aggregateDaily", () => {
   });
 });
 
-describe("parsePlantTypes", () => {
-  it("maps plant codes to types", () => {
-    expect(parsePlantTypes({ Items: [{ ListEntities: [{ Values: { Code: "GVIO", Type: "HIDRAULICA" } }] }, {}] }))
-      .toEqual({ GVIO: "HIDRAULICA" });
+describe("parsePlants", () => {
+  it("maps plant codes to upper-cased types and names", () => {
+    expect(parsePlants({ Items: [
+      { ListEntities: [{ Values: { Code: "GVIO", Type: "HIDRAULICA", Name: "GUAVIO " } }] },
+      { ListEntities: [{ Values: { Code: "S1", Type: "Solar" } }] },
+      {},
+    ] })).toEqual({ GVIO: { type: "HIDRAULICA", name: "GUAVIO" }, S1: { type: "SOLAR", name: "S1" } });
+  });
+});
+
+describe("plantGeneration", () => {
+  it("sums each plant's hours for the day, over several Items", () => {
+    expect(plantGeneration({
+      Gene: [
+        { Date: "2026-10-20", HourlyEntities: [{ Values: { code: "H1", ...hours(1000.4) } }] },
+        { Date: "2026-10-20", HourlyEntities: [{ Values: { code: "H1", Hour01: 5 } }, { Values: { code: "S1", Hour12: 7 } }] },
+        { Date: "2026-10-21", HourlyEntities: [{ Values: { code: "H1", Hour01: 9 } }] },
+      ],
+    }, "2026-10-20")).toEqual({ H1: 24015, S1: 7 });
+  });
+});
+
+describe("aggregateDaily plant types", () => {
+  it("counts plants listed in lower case under their type", () => {
+    const rows = aggregateDaily(
+      { Gene: [{ Date: "2026-10-20", HourlyEntities: [{ Values: { code: "S1", ...hours(1_000_000) } }] }] },
+      { S1: "Solar" },
+    );
+    expect(rows[0]?.solar_gwh).toBe(24);
   });
 });
 

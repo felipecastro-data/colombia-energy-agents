@@ -1,0 +1,371 @@
+// Animated effects: energy flowing through conduits and wires, the grid floor, water,
+// steam and glows. Shader colors are linear; the OutputPass tone-maps them.
+
+import * as THREE from "three";
+import { BG, canvasTexture, M, softDot, TEAL } from "./kit";
+
+export const clock = { t: 0 };
+/** CSS pixels per world unit and the device pixel ratio, for particle sizes under the orthographic camera. */
+export const view = { pxPerUnit: 10, dpr: 1 };
+
+const VERT_UV = /* glsl */ `
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+const VERT_WORLD = /* glsl */ `
+  varying vec3 vW;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    vec4 w = modelMatrix * vec4(position, 1.0);
+    vW = w.xyz;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }`;
+
+/** Straight segments with rounded corners, like the conduits in a plant layout. */
+export function roundedPath(pts: THREE.Vector3[], r = 1.8): THREE.CurvePath<THREE.Vector3> {
+  const path = new THREE.CurvePath<THREE.Vector3>();
+  let start = pts[0]!.clone();
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [prev, p, next] = [pts[i - 1]!, pts[i]!, pts[i + 1]!];
+    const rr = Math.min(r, p.distanceTo(prev) / 2, p.distanceTo(next) / 2);
+    const c0 = p.clone().addScaledVector(p.clone().sub(prev).normalize(), -rr);
+    const c1 = p.clone().addScaledVector(next.clone().sub(p).normalize(), rr);
+    path.add(new THREE.LineCurve3(start, c0));
+    path.add(new THREE.QuadraticBezierCurve3(c0, p.clone(), c1));
+    start = c1;
+  }
+  path.add(new THREE.LineCurve3(start, pts.at(-1)!.clone()));
+  return path;
+}
+
+export interface Flow {
+  object: THREE.Object3D;
+  /** 0..1: how much energy this route carries; sets pulse speed and brightness. */
+  level: number;
+  /** 0..1 highlight (hover / selection). */
+  focus: number;
+  update(dt: number): void;
+}
+
+/**
+ * A ground conduit from `pts[0]` to its last point, with energy pulses moving that way.
+ */
+export function conduit(pts: THREE.Vector3[], radius = 0.3): Flow {
+  const path = roundedPath(pts);
+  const len = path.getLength();
+  const segs = Math.max(24, Math.round(len * 5));
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.TubeGeometry(path as unknown as THREE.Curve<THREE.Vector3>, segs, radius, 10), M.cable);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  group.add(body);
+
+  const uniforms = {
+    uTime: { value: 0 }, uLen: { value: len }, uSpeed: { value: 4 }, uLevel: { value: 0.5 },
+    uFocus: { value: 0 }, uColor: { value: TEAL.clone() },
+  };
+  const glow = new THREE.Mesh(
+    new THREE.TubeGeometry(path as unknown as THREE.Curve<THREE.Vector3>, segs, radius * 1.12, 10),
+    new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: VERT_UV,
+      fragmentShader: /* glsl */ `
+        uniform float uTime, uLen, uSpeed, uLevel, uFocus;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        void main() {
+          float s = vUv.x * uLen;
+          float d = fract((s - uTime * uSpeed) / 3.4);
+          float pulse = smoothstep(0.35, 0.9, d) * (1.0 - smoothstep(0.9, 0.98, d));
+          float base = 0.12 + 0.45 * uFocus;
+          float a = clamp((base + pulse * (0.45 + 0.6 * uLevel)) * (0.55 + 0.45 * uLevel), 0.0, 1.0);
+          gl_FragColor = vec4(uColor * (0.45 + pulse * (0.9 + 1.3 * uLevel) + uFocus * 0.9), a);
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    }),
+  );
+  glow.renderOrder = 2;
+  group.add(glow);
+
+  const flow: Flow = {
+    object: group, level: 0.5, focus: 0,
+    update() {
+      uniforms.uTime.value = clock.t;
+      uniforms.uLevel.value = flow.level;
+      uniforms.uSpeed.value = 2.2 + 5 * flow.level;
+      uniforms.uFocus.value = flow.focus;
+    },
+  };
+  return flow;
+}
+
+/** A sagging overhead wire between two points. */
+export function catenary(a: THREE.Vector3, b: THREE.Vector3, sag = 0.9, n = 24): THREE.Vector3[] {
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    pts.push(a.clone().lerp(b, t).add(new THREE.Vector3(0, -sag * 4 * t * (1 - t), 0)));
+  }
+  return pts;
+}
+
+const wireMat = new THREE.LineBasicMaterial({ color: 0x9fb3bd, transparent: true, opacity: 0.75 });
+
+/** Overhead wires with glowing pulses travelling from the first to the last point. */
+export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
+  const group = new THREE.Group();
+  const curves = spans.map((pts) => new THREE.CatmullRomCurve3(pts));
+  for (const pts of spans) group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
+  const n = curves.length * pulsesPerWire;
+  const pos = new Float32Array(n * 3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    map: softDot, color: new THREE.Color(0.25, 2.6, 2.1), size: 6, sizeAttenuation: false,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  group.add(points);
+  const tmp = new THREE.Vector3();
+  const flow: Flow = {
+    object: group, level: 0.6, focus: 0,
+    update() {
+      const speed = 0.12 + 0.25 * flow.level;
+      curves.forEach((c, i) => {
+        for (let k = 0; k < pulsesPerWire; k++) {
+          c.getPointAt((clock.t * speed + k / pulsesPerWire + i * 0.13) % 1, tmp);
+          pos.set([tmp.x, tmp.y, tmp.z], (i * pulsesPerWire + k) * 3);
+        }
+      });
+      geo.attributes.position!.needsUpdate = true;
+      mat.size = Math.min(16, Math.max(4, view.pxPerUnit * (0.75 + 0.3 * flow.focus)));
+    },
+  };
+  return flow;
+}
+
+/** The dark floor with a faint tile grid fading into the background. */
+export function floor(): THREE.Object3D {
+  const group = new THREE.Group();
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uBg: { value: BG }, uBase: { value: new THREE.Color(0x1b1e21) }, uLine: { value: new THREE.Color(0x30353b) } },
+    vertexShader: VERT_WORLD,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBg, uBase, uLine;
+      varying vec3 vW;
+      void main() {
+        vec2 p = vW.xz / 9.0 + 0.5;
+        vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+        float line = 1.0 - min(min(g.x, g.y), 1.0);
+        vec2 q = vW.xz / 3.0 + 0.5;
+        vec2 g2 = abs(fract(q - 0.5) - 0.5) / fwidth(q);
+        float fine = 1.0 - min(min(g2.x, g2.y), 1.0);
+        float fade = 1.0 - smoothstep(26.0, 80.0, length(vW.xz));
+        vec3 col = mix(uBase, uLine, line * 0.9 + fine * 0.18);
+        gl_FragColor = vec4(mix(uBg, col, fade), 1.0);
+      }`,
+  });
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mat);
+  plane.rotation.x = -Math.PI / 2;
+  group.add(plane);
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), new THREE.ShadowMaterial({ opacity: 0.45 }));
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.01;
+  shadow.receiveShadow = true;
+  group.add(shadow);
+  return group;
+}
+
+/** Animated water surface. */
+export function waterMaterial(deep = new THREE.Color(0.006, 0.05, 0.075), shallow = new THREE.Color(0.02, 0.2, 0.24)) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: clockUniform, uDeep: { value: deep }, uShallow: { value: shallow } },
+    vertexShader: VERT_WORLD,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uDeep, uShallow;
+      varying vec3 vW;
+      void main() {
+        float w = sin(vW.x * 1.3 + uTime * 1.1) * 0.5 + sin(vW.z * 1.7 - uTime * 0.8) * 0.5
+                + sin((vW.x + vW.z) * 0.7 + uTime * 0.5);
+        float glint = smoothstep(1.15, 1.7, w);
+        vec3 col = mix(uDeep, uShallow, 0.5 + 0.22 * w) + vec3(0.25, 0.9, 0.85) * glint * 0.35;
+        gl_FragColor = vec4(col, 0.94);
+      }`,
+    transparent: true,
+  });
+}
+
+const clockUniform = { get value() { return clock.t; } };
+
+/** Falling or flowing water: streaks scrolling along the plane's v axis. */
+export function streamMaterial(speed = 1.6, opacity = 0.85) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: clockUniform, uSpeed: { value: speed }, uOpacity: { value: opacity } },
+    vertexShader: VERT_UV,
+    fragmentShader: /* glsl */ `
+      uniform float uTime, uSpeed, uOpacity;
+      varying vec2 vUv;
+      void main() {
+        float streak = 0.5 + 0.5 * sin(vUv.x * 70.0 + sin(vUv.x * 13.0) * 3.0);
+        float s = fract(vUv.y * 2.5 - uTime * uSpeed + streak * 0.35);
+        float foam = smoothstep(0.55, 1.0, s) * streak;
+        vec3 col = mix(vec3(0.04, 0.32, 0.4), vec3(0.75, 0.95, 1.0), foam);
+        gl_FragColor = vec4(col, uOpacity * (0.6 + 0.4 * foam));
+      }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  });
+}
+
+/** Rising steam or smoke from emitters at `sources`. `rate` is cycles per second. */
+export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size = 2.6, color = new THREE.Color(0.75, 0.78, 0.8)) {
+  const n = sources.length * perSource;
+  const pos = new Float32Array(n * 3);
+  const seed = new Float32Array(n);
+  sources.forEach((s, i) => {
+    for (let k = 0; k < perSource; k++) {
+      pos.set([s.x, s.y, s.z], (i * perSource + k) * 3);
+      seed[i * perSource + k] = (k + 0.37 * i) / perSource;
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+  const uniforms = {
+    uTime: clockUniform, uRate: { value: 0.12 }, uScale: { value: 10 }, uHeight: { value: height },
+    uSize: { value: size }, uColor: { value: color }, uDensity: { value: 1 },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute float aSeed;
+      uniform float uTime, uRate, uScale, uHeight, uSize;
+      varying float vAlpha;
+      void main() {
+        float t = fract(uTime * uRate + aSeed);
+        vec3 p = position;
+        p.y += t * uHeight;
+        p.x += t * t * 2.2 + sin(aSeed * 40.0 + t * 3.0) * 0.5 * t;
+        p.z += cos(aSeed * 23.0 + t * 2.0) * 0.5 * t - t * t * 0.8;
+        vAlpha = smoothstep(0.0, 0.12, t) * (1.0 - t);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = uSize * (0.45 + t * 1.1) * uScale;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uDensity;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = (1.0 - smoothstep(0.0, 0.5, d)) * vAlpha * 0.32 * uDensity;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+    transparent: true, depthWrite: false,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  return {
+    object: points,
+    /** 0..1 output level: more output, denser and faster plume. */
+    set(level: number) {
+      uniforms.uRate.value = 0.07 + 0.12 * level;
+      uniforms.uDensity.value = 0.35 + 0.8 * level;
+    },
+    update() {
+      uniforms.uScale.value = view.pxPerUnit * view.dpr;
+    },
+  };
+}
+
+/** Rounded-rectangle glow texture for platform highlights. */
+const glowTex = canvasTexture(128, 128, (ctx) => {
+  ctx.shadowColor = "#fff";
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.roundRect(26, 26, 76, 76, 10);
+  ctx.fill();
+}, false);
+
+/** A teal glow under a platform; set `.material.opacity` to fade it. */
+export function underGlow(w: number, d: number) {
+  const mat = new THREE.MeshBasicMaterial({
+    map: glowTex, color: TEAL.clone().multiplyScalar(1.6), transparent: true, opacity: 0,
+    depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w * 1.65, d * 1.65), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.03;
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+/** Faint emissive grid for a platform's top. */
+export function gridTexture(cells = 8) {
+  const tex = canvasTexture(256, 256, (ctx) => {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    for (let i = 0; i <= cells; i++) {
+      const v = 1 + (i * 254) / cells;
+      ctx.beginPath(); ctx.moveTo(v, 0); ctx.lineTo(v, 256); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(256, v); ctx.stroke();
+    }
+  });
+  return tex;
+}
+
+/** Blinking aviation light. */
+export function beacon(p: THREE.Vector3, phase = 0) {
+  const mat = M.red.clone();
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), mat);
+  mesh.position.copy(p);
+  return {
+    object: mesh,
+    update() {
+      mat.emissiveIntensity = 0.4 + 3.2 * Math.max(0, Math.sin(clock.t * 2.4 + phase)) ** 6;
+    },
+  };
+}
+
+/** Faint dust motes drifting up through the scene, for depth. */
+export function motes(count = 140, extent = 34, center = new THREE.Vector3(-4, 0, -4)) {
+  const pos = new Float32Array(count * 3);
+  const seed = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const a = Math.sin(i * 12.9898) * 43758.5453;
+    const b = Math.sin(i * 78.233) * 12345.678;
+    pos.set([center.x + (a - Math.floor(a) - 0.5) * extent * 2, 0, center.z + (b - Math.floor(b) - 0.5) * extent * 2], i * 3);
+    seed[i] = i / count;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+  const uniforms = { uTime: clockUniform, uScale: { value: 10 } };
+  const points = new THREE.Points(geo, new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute float aSeed;
+      uniform float uTime, uScale;
+      varying float vAlpha;
+      void main() {
+        float t = fract(uTime * 0.018 + aSeed * 7.31);
+        vec3 p = position + vec3(sin(aSeed * 91.0 + uTime * 0.3) * 0.6, 0.6 + t * 12.0, cos(aSeed * 57.0 + uTime * 0.25) * 0.6);
+        vAlpha = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.7, 1.0, t)) * (0.5 + 0.5 * sin(uTime * 2.0 + aSeed * 40.0));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = uScale * (0.1 + 0.08 * fract(aSeed * 13.0));
+      }`,
+    fragmentShader: /* glsl */ `
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        gl_FragColor = vec4(vec3(0.35, 1.3, 1.15), (1.0 - smoothstep(0.1, 0.5, d)) * vAlpha * 0.55);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  points.frustumCulled = false;
+  return { object: points, update() { uniforms.uScale.value = view.pxPerUnit * view.dpr; } };
+}
