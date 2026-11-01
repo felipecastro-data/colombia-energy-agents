@@ -1,5 +1,5 @@
 // The isometric grid world: every plant type feeds the central energy hub through glowing
-// conduits. Objects and labels are clickable; selecting one calls `onSelect`.
+// grid lines. Objects and labels are clickable; selecting one calls `onSelect`.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -8,7 +8,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { clock, conduit, floor, motes, view } from "./fx";
+import { clock, floor, gridLines, motes, view } from "./fx";
 import type { Flow } from "./fx";
 import { approach, BG } from "./kit";
 import { cogen, hub, hydro, solar, thermal, wind } from "./models";
@@ -31,7 +31,7 @@ const DIR = new THREE.Vector3(1, 0.95, 1).normalize();
 const HOME = new THREE.Vector3(-11, 0, -2);
 /** Phones have no KPI row over the scene, so they center lower. */
 const HOME_COMPACT = new THREE.Vector3(-12.5, 0, -5.5);
-const v3 = (x: number, z: number, y = 0.36) => new THREE.Vector3(x, y, z);
+const v3 = (x: number, z: number, y = 0.04) => new THREE.Vector3(x, y, z);
 
 export class World {
   onSelect?: (key: NodeKey | null) => void;
@@ -158,7 +158,7 @@ export class World {
       ["cogen", [v3(-1.5, 13), v3(-1.5, 5.05)]],
     ];
     for (const [key, pts] of routes) {
-      const flow = conduit(pts);
+      const flow = gridLines(pts);
       flow.object.userData.node = key;
       this.scene.add(flow.object);
       this.flows.set(key, [flow]);

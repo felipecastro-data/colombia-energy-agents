@@ -1,4 +1,4 @@
-// Animated effects: energy flowing through conduits, the grid floor, water,
+// Animated effects: energy flowing along grid lines, the grid floor, water,
 // steam and glows. Shader colors are linear; the OutputPass tone-maps them.
 
 import * as THREE from "three";
@@ -22,7 +22,7 @@ const VERT_WORLD = /* glsl */ `
     gl_Position = projectionMatrix * viewMatrix * w;
   }`;
 
-/** Straight segments with rounded corners, like the conduits in a plant layout. */
+/** Straight segments with rounded corners, like the lines in a plant layout. */
 export function roundedPath(pts: THREE.Vector3[], r = 1.8): THREE.CurvePath<THREE.Vector3> {
   const path = new THREE.CurvePath<THREE.Vector3>();
   let start = pts[0]!.clone();
@@ -48,48 +48,69 @@ export interface Flow {
   update(dt: number): void;
 }
 
+/** A flat strip along `path` at its height, `width` wide; uv.x runs along it, uv.y across. */
+function ribbon(path: THREE.CurvePath<THREE.Vector3>, width: number) {
+  const n = Math.max(32, Math.round(path.getLength() * 6));
+  const pts = path.getSpacedPoints(n);
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const index: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const p = pts[i]!;
+    const t = pts[Math.min(i + 1, n)]!.clone().sub(pts[Math.max(i - 1, 0)]!).setY(0).normalize();
+    for (const side of [-0.5, 0.5]) {
+      pos.push(p.x - t.z * side * width, p.y, p.z + t.x * side * width);
+      uv.push(i / n, side + 0.5);
+    }
+    if (i < n) index.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(index);
+  return geo;
+}
+
 /**
- * A ground conduit from `pts[0]` to its last point, with energy pulses moving that way.
+ * Grid lines on the floor from `pts[0]` to its last point: a bundle of thin glowing lanes
+ * over a soft glow, with energy pulses moving along each lane toward the end.
  */
-export function conduit(pts: THREE.Vector3[], radius = 0.3): Flow {
+export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
   const path = roundedPath(pts);
   const len = path.getLength();
-  const segs = Math.max(24, Math.round(len * 5));
-  const group = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.TubeGeometry(path as unknown as THREE.Curve<THREE.Vector3>, segs, radius, 10), M.cable);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  group.add(body);
-
+  const width = 1.4;
   const uniforms = {
     uTime: { value: 0 }, uLen: { value: len }, uSpeed: { value: 4 }, uLevel: { value: 0.5 },
-    uFocus: { value: 0 }, uColor: { value: TEAL.clone() },
+    uFocus: { value: 0 }, uColor: { value: TEAL.clone() }, uWidth: { value: width }, uLanes: { value: lanes },
   };
-  const glow = new THREE.Mesh(
-    new THREE.TubeGeometry(path as unknown as THREE.Curve<THREE.Vector3>, segs, radius * 1.12, 10),
-    new THREE.ShaderMaterial({
-      uniforms,
-      vertexShader: VERT_UV,
-      fragmentShader: /* glsl */ `
-        uniform float uTime, uLen, uSpeed, uLevel, uFocus;
-        uniform vec3 uColor;
-        varying vec2 vUv;
-        void main() {
-          float s = vUv.x * uLen;
-          float d = fract((s - uTime * uSpeed) / 3.4);
-          float pulse = smoothstep(0.35, 0.9, d) * (1.0 - smoothstep(0.9, 0.98, d));
-          float base = 0.12 + 0.45 * uFocus;
-          float a = clamp((base + pulse * (0.45 + 0.6 * uLevel)) * (0.55 + 0.45 * uLevel), 0.0, 1.0);
-          gl_FragColor = vec4(uColor * (0.45 + pulse * (0.9 + 1.3 * uLevel) + uFocus * 0.9), a);
-        }`,
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    }),
-  );
-  glow.renderOrder = 2;
-  group.add(glow);
-
+  const mesh = new THREE.Mesh(ribbon(path, width), new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: VERT_UV,
+    fragmentShader: /* glsl */ `
+      uniform float uTime, uLen, uSpeed, uLevel, uFocus, uWidth, uLanes;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      const float GAP = 0.26;
+      void main() {
+        float s = vUv.x * uLen;
+        float y = (vUv.y - 0.5) * uWidth;
+        float k = clamp(floor(y / GAP + uLanes * 0.5), 0.0, uLanes - 1.0);
+        float d = abs(y - (k - (uLanes - 1.0) * 0.5) * GAP);
+        float aa = fwidth(y);
+        float core = 1.0 - smoothstep(0.014, 0.014 + 1.5 * aa, d);
+        float halo = exp(-d * d / 0.0012);
+        float p = fract((s - uTime * uSpeed) / 3.4 + k * 0.29);
+        float pulse = smoothstep(0.55, 0.92, p) * (1.0 - smoothstep(0.92, 0.985, p));
+        float bed = exp(-y * y / 0.16);
+        float lit = 0.5 + 0.6 * uFocus + pulse * (1.1 + 1.8 * uLevel);
+        vec3 c = uColor * (core * lit * 1.2 + halo * lit * 0.35 + bed * (0.05 + 0.1 * uFocus));
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  mesh.renderOrder = 2;
   const flow: Flow = {
-    object: group, level: 0.5, focus: 0,
+    object: mesh, level: 0.5, focus: 0,
     update() {
       uniforms.uTime.value = clock.t;
       uniforms.uLevel.value = flow.level;

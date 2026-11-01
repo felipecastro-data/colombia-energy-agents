@@ -26,7 +26,6 @@ export const M = {
   tealSoft: std(0x0a3530, 0.4, 0, { emissive: TEAL, emissiveIntensity: 0.9 }),
   white_glow: std(0xffffff, 0.3, 0, { emissive: 0xffffff, emissiveIntensity: 1.6 }),
   red: std(0x400000, 0.4, 0, { emissive: 0xff3b30, emissiveIntensity: 3 }),
-  cable: std(0x33373c, 0.6, 0.3),
   leaf: std(0x3f5a52, 0.9),
   leafDark: std(0x2f4640, 0.9),
   trunk: std(0x4b4540, 0.9),
