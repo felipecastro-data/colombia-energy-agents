@@ -47,3 +47,14 @@ Keep your own replies short: the report file is the deliverable.
   or incomplete (e.g. demand far below the usual ~240 GWh/day). Flag them.
 - `resources.type` classifies plants: HIDRAULICA, TERMICA, SOLAR, EOLICA, COGENERADOR.
 - Colombia's grid is mostly hydro, so reservoir levels and inflows drive the spot price.
+
+## Web dashboard (`dashboard/`)
+
+A Cloudflare Worker (D1 + cron) at https://colombia-energy.colombia-energy.workers.dev,
+private behind Cloudflare Access; see README "Web dashboard". It keeps its own copy of
+daily XM data in D1, separate from DuckDB. Questions asked there reach this project
+through `scripts/web_bridge.py poll` (launchd, every minute).
+
+- It is infrastructure: change it directly, not through the market agents.
+- From `dashboard/`: `npm test`, `npm run dev` (port 8787), `npm run deploy`.
+- Access settings live in the Cloudflare dashboard; wrangler can't change them.

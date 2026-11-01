@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregateDaily, emptyRow, parsePlantTypes } from "./xm.ts";
+import { aggregateDaily, emptyRow, parsePlantTypes, xmPost } from "./xm.ts";
 
 const hours = (v: number) => Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`Hour${String(i + 1).padStart(2, "0")}`, v]));
 
@@ -60,5 +60,25 @@ describe("parsePlantTypes", () => {
   it("maps plant codes to types", () => {
     expect(parsePlantTypes({ Items: [{ ListEntities: [{ Values: { Code: "GVIO", Type: "HIDRAULICA" } }] }, {}] }))
       .toEqual({ GVIO: "HIDRAULICA" });
+  });
+});
+
+describe("xmPost", () => {
+  const dnsError = () => new Response("error code: 1016", { status: 530 });
+
+  it("retries until XM answers", async () => {
+    let calls = 0;
+    const fetchFn = async () => (++calls < 3 ? dnsError() : Response.json({ Items: [] }));
+    expect(await xmPost("hourly", {}, fetchFn, [0, 0, 0])).toEqual({ Items: [] });
+    expect(calls).toBe(3);
+  });
+
+  it("gives up after the last wait and names the cause", async () => {
+    let calls = 0;
+    const fetchFn = async () => (calls++, dnsError());
+    await expect(xmPost("daily", { MetricId: "X" }, fetchFn, [0, 0])).rejects.toThrow(
+      'XM daily failed (HTTP 530: error code: 1016) for {"MetricId":"X"}',
+    );
+    expect(calls).toBe(3);
   });
 });

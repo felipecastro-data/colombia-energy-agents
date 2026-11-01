@@ -141,12 +141,22 @@ export function parsePlantTypes(data: { Items?: { ListEntities?: { Values: Value
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-const ATTEMPTS = 4;
+/**
+ * Waits before each retry. XM's DNS records live 10 s, and Cloudflare's lookups of them
+ * fail now and then for ~15 s at a time (HTTP 530, "error code: 1016"), so back off past
+ * that. Waiting costs no CPU time, and a cron run may take minutes.
+ */
+export const RETRY_WAITS_MS = [5_000, 20_000, 45_000, 90_000];
 
-export async function xmPost<T>(path: string, body: unknown, fetchFn: Fetch = fetch): Promise<T> {
+export async function xmPost<T>(
+  path: string,
+  body: unknown,
+  fetchFn: Fetch = fetch,
+  waitsMs: readonly number[] = RETRY_WAITS_MS,
+): Promise<T> {
   let last = "";
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 2000 * 2 ** (attempt - 1)));
+  for (let attempt = 0; attempt <= waitsMs.length; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, waitsMs[attempt - 1]));
     const res = await fetchFn(`${XM_API}/${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -159,10 +169,7 @@ export async function xmPost<T>(path: string, body: unknown, fetchFn: Fetch = fe
   throw new Error(`XM ${path} failed (${last}) for ${JSON.stringify(body)}`);
 }
 
-/**
- * Every metric for one day, as raw Items. One request at a time: XM intermittently
- * answered Cloudflare's parallel bursts with HTTP 530, and waiting costs no CPU time.
- */
+/** Every metric for one day, as raw Items, one request at a time to go easy on XM. */
 export async function fetchDay(date: string, fetchFn: Fetch = fetch): Promise<XmItems> {
   const items: XmItems = {};
   for (const [metric, entity, endpoint] of XM_METRICS) {
