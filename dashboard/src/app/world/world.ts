@@ -110,6 +110,7 @@ export class World {
     controls.screenSpacePanning = true;
     controls.minZoom = 0.75;
     controls.maxZoom = 3.5;
+    controls.zoomToCursor = true;
     controls.minAzimuthAngle = Math.PI / 4 - 0.55;
     controls.maxAzimuthAngle = Math.PI / 4 + 0.55;
     controls.minPolarAngle = 0.75;
@@ -257,10 +258,17 @@ export class World {
 
   private wireEvents() {
     const el = this.renderer.domElement;
-    // Let the page scroll on wheel; zoom only on pinch (ctrlKey) or with the buttons.
+    // On desktop the wheel zooms the scene. On phones the page scrolls instead, and zoom
+    // is by pinch (ctrlKey) or with the buttons.
     this.container.addEventListener("wheel", (e) => {
-      if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
+      if (this.compact && !e.ctrlKey && !e.metaKey) e.stopPropagation();
     }, { capture: true });
+    // Labels sit over the canvas; pass their wheel events on so zoom works over them too.
+    this.labelLayer.addEventListener("wheel", (e) => {
+      if (this.compact && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      el.dispatchEvent(new WheelEvent("wheel", e));
+    }, { passive: false });
     let down: { x: number; y: number } | null = null;
     el.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY }; });
     el.addEventListener("pointerup", (e) => {
