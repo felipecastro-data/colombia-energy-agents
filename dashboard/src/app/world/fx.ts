@@ -1,8 +1,8 @@
-// Animated effects: energy flowing through conduits and wires, the grid floor, water,
+// Animated effects: energy flowing through conduits, the grid floor, water,
 // steam and glows. Shader colors are linear; the OutputPass tone-maps them.
 
 import * as THREE from "three";
-import { BG, canvasTexture, M, softDot, TEAL } from "./kit";
+import { BG, canvasTexture, M, TEAL } from "./kit";
 
 export const clock = { t: 0 };
 /** CSS pixels per world unit and the device pixel ratio, for particle sizes under the orthographic camera. */
@@ -108,42 +108,6 @@ export function catenary(a: THREE.Vector3, b: THREE.Vector3, sag = 0.9, n = 24):
     pts.push(a.clone().lerp(b, t).add(new THREE.Vector3(0, -sag * 4 * t * (1 - t), 0)));
   }
   return pts;
-}
-
-const wireMat = new THREE.LineBasicMaterial({ color: 0x9fb3bd, transparent: true, opacity: 0.75 });
-
-/** Overhead wires with glowing pulses travelling from the first to the last point. */
-export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
-  const group = new THREE.Group();
-  const curves = spans.map((pts) => new THREE.CatmullRomCurve3(pts));
-  for (const pts of spans) group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
-  const n = curves.length * pulsesPerWire;
-  const pos = new Float32Array(n * 3);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  const mat = new THREE.PointsMaterial({
-    map: softDot, color: new THREE.Color(0.25, 2.6, 2.1), size: 6, sizeAttenuation: false,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  });
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-  group.add(points);
-  const tmp = new THREE.Vector3();
-  const flow: Flow = {
-    object: group, level: 0.6, focus: 0,
-    update() {
-      const speed = 0.12 + 0.25 * flow.level;
-      curves.forEach((c, i) => {
-        for (let k = 0; k < pulsesPerWire; k++) {
-          c.getPointAt((clock.t * speed + k / pulsesPerWire + i * 0.13) % 1, tmp);
-          pos.set([tmp.x, tmp.y, tmp.z], (i * pulsesPerWire + k) * 3);
-        }
-      });
-      geo.attributes.position!.needsUpdate = true;
-      mat.size = Math.min(16, Math.max(4, view.pxPerUnit * (0.75 + 0.3 * flow.focus)));
-    },
-  };
-  return flow;
 }
 
 /** The dark floor with a faint tile grid fading into the background. */
@@ -300,22 +264,6 @@ export function underGlow(w: number, d: number) {
   mesh.position.y = 0.03;
   mesh.renderOrder = 1;
   return mesh;
-}
-
-/** Faint emissive grid for a platform's top. */
-export function gridTexture(cells = 8) {
-  const tex = canvasTexture(256, 256, (ctx) => {
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 2;
-    for (let i = 0; i <= cells; i++) {
-      const v = 1 + (i * 254) / cells;
-      ctx.beginPath(); ctx.moveTo(v, 0); ctx.lineTo(v, 256); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(256, v); ctx.stroke();
-    }
-  });
-  return tex;
 }
 
 /** Blinking aviation light. */

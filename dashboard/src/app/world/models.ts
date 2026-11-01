@@ -1,12 +1,11 @@
-// Procedural low-poly models for each node of the grid world: the central energy hub,
-// the five plant types, the substation and the city that consumes the energy. Each
-// facility sits on its own platform, which glows when hovered or selected.
+// Procedural low-poly models for each node of the grid world: the central energy hub
+// and the five plant types. Each facility sits on its own platform, which glows when hovered or selected.
 
 import * as THREE from "three";
-import { beacon, catenary, clock, gridTexture, plume, streamMaterial, underGlow, view, waterMaterial } from "./fx";
+import { beacon, catenary, clock, plume, streamMaterial, underGlow, waterMaterial } from "./fx";
 import { approach, canvasTexture, Kit, M, rng, rounded, softDot, TEAL, tf } from "./kit";
 
-export type NodeKey = "hub" | "hydro" | "thermal" | "solar" | "wind" | "cogen" | "grid" | "city";
+export type NodeKey = "hub" | "hydro" | "thermal" | "solar" | "wind" | "cogen";
 
 export interface Facility {
   key: NodeKey;
@@ -97,8 +96,6 @@ const ANCHORS: Record<NodeKey, [number, number, number, Facility["side"], number
   solar: [-18, 3.0, 0, "top", 3.0],
   wind: [-24, 2.5, 12, "left", 6.2],
   cogen: [-5.5, 2.6, 23.5, "left", 8.2],
-  grid: [23.5, 3.2, -5.5, "right", 10.6],
-  city: [18, 9.8, -18, "top", 9.8],
 };
 
 function facility(key: NodeKey, x: number, z: number) {
@@ -208,20 +205,6 @@ function trees(kit: Kit, spots: [number, number][], seed: number, y = TOP) {
       kit.add(new THREE.ConeGeometry(0.45 * s, 1.0 * s, 7), M.leafDark, tf([x, y + 1.15 * s + 0.5 * s, z], [0, r() * 3, 0]));
     } else {
       kit.add(new THREE.IcosahedronGeometry(0.6 * s, 0), M.leaf, tf([x, y + 0.5 * s + 0.5 * s, z], [r(), r() * 3, 0], [1, 1.15, 1]));
-    }
-  }
-}
-
-/** Chain-link style fence: posts and two rails along a polyline. */
-function fence(kit: Kit, pts: [number, number][], h = 0.7) {
-  for (let i = 1; i < pts.length; i++) {
-    const [ax, az] = pts[i - 1]!;
-    const [bx, bz] = pts[i]!;
-    const len = Math.hypot(bx - ax, bz - az);
-    const n = Math.max(1, Math.round(len / 1.1));
-    for (let k = 0; k <= n; k++) kit.box(0.07, h, 0.07, M.grey, [ax + ((bx - ax) * k) / n, TOP, az + ((bz - az) * k) / n]);
-    for (const y of [h * 0.45, h * 0.95]) {
-      kit.pipe(new THREE.Vector3(ax, TOP + y, az), new THREE.Vector3(bx, TOP + y, bz), 0.025, M.light);
     }
   }
 }
@@ -911,163 +894,4 @@ export function cogen(x: number, z: number): Facility {
     beltTex.offset.x -= dt * (0.3 + 0.9 * k);
   };
   return f;
-}
-
-// ---- substation and city -------------------------------------------------------------
-
-export function substation(x: number, z: number): Facility & { tower: { object: THREE.LineSegments; tips: THREE.Vector3[] } } {
-  const f = facility("grid", x, z);
-  const g = f.group;
-  const setFocus = platform(g, 11, 11);
-  const kit = new Kit();
-  kit.box(10.0, 0.04, 10.0, new THREE.MeshStandardMaterial({ color: 0x34383d, roughness: 1 }), [0, TOP, 0]);
-  for (const tx of [-2.8, 0, 2.8]) transformer(kit, tx, 2.2, 1.05);
-  // Busbar gantries.
-  for (const gz of [-1.6, 0.4]) {
-    for (const gx of [-4.0, 4.0]) kit.box(0.18, 3.6, 0.18, M.light, [gx, TOP, gz]);
-    kit.box(8.2, 0.18, 0.18, M.light, [0, TOP + 3.5, gz]);
-    for (const bx of [-2.8, 0, 2.8]) kit.cyl(0.06, 0.08, 0.6, M.white, [bx, TOP + 2.9, gz]);
-  }
-  for (const bx of [-2.8, 0, 2.8]) kit.box(0.05, 0.05, 2.0, M.teal, [bx, TOP + 2.95, -0.6]);
-  building(kit, 3.0, 1.6, 1.8, -2.8, -3.8);
-  // Perimeter fence with a gap where the hub's conduit comes in, and lightning masts.
-  fence(kit, [[-4.95, -1.1], [-4.95, -4.95], [4.95, -4.95], [4.95, 4.95], [-4.95, 4.95], [-4.95, 1.1]]);
-  for (const [mx, mz] of [[-4.3, 4.3], [4.3, 4.3], [4.3, -1.0]] as const) kit.cyl(0.03, 0.08, 4.6, M.light, [mx, TOP, mz], 6);
-  g.add(kit.build());
-  const tower = pylon(9.5, 2.0, 2.2);
-  tower.object.position.set(3, TOP, -4.5);
-  g.add(tower.object);
-  const lights = [beacon(new THREE.Vector3(3, TOP + 9.6, -4.5), 0.4)];
-  for (const l of lights) g.add(l.object);
-  return Object.assign(f, {
-    tower,
-    update() {
-      setFocus(f.focus);
-      for (const l of lights) l.update();
-    },
-  });
-}
-
-function windowTexture(seed: number) {
-  const r = rng(seed);
-  return canvasTexture(64, 128, (ctx) => {
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, 64, 128);
-    for (let y = 6; y < 124; y += 10) {
-      for (let x = 5; x < 60; x += 9) {
-        const lit = r();
-        if (lit < 0.45) continue;
-        ctx.fillStyle = lit > 0.86 ? "#ffd9a0" : lit > 0.62 ? "#7ff5e3" : "#2a6f73";
-        ctx.fillRect(x, y, 5, 5);
-      }
-    }
-  });
-}
-
-export function city(x: number, z: number): Facility & { tower: { object: THREE.LineSegments; tips: THREE.Vector3[] } } {
-  const f = facility("city", x, z);
-  const g = f.group;
-  const setFocus = platform(g, 12, 12);
-  // The glowing grid deck, as on the "load" platform of the reference.
-  const deckMat = new THREE.MeshStandardMaterial({
-    color: 0x0f1d1c, roughness: 0.6, emissive: TEAL, emissiveMap: gridTexture(10), emissiveIntensity: 0.55,
-  });
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.05, 11.2), deckMat);
-  deck.position.y = TOP + 0.03;
-  deck.receiveShadow = true;
-  g.add(deck);
-  const blocks: [number, number, number, number, number][] = [
-    [-3.2, -3.4, 2.2, 7.2, 2.2], [-0.4, -3.6, 2.0, 5.4, 2.0], [2.6, -3.2, 2.4, 6.4, 2.0],
-    [-3.6, -0.4, 2.0, 4.2, 2.4], [-0.6, -0.6, 2.4, 3.2, 2.2], [3.4, -0.2, 1.6, 4.6, 1.8],
-    [-3.2, 2.6, 2.2, 2.6, 1.8], [-0.4, 2.4, 2.0, 3.8, 2.0], [2.5, 2.3, 1.6, 2.8, 1.4],
-  ];
-  const winMats: THREE.MeshStandardMaterial[] = [];
-  blocks.forEach(([bx, bz, w, h, d], i) => {
-    const tex = windowTexture(11 + i);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(Math.max(1, Math.round(w / 1.2)), Math.max(1, Math.round(h / 1.8)));
-    const mat = new THREE.MeshStandardMaterial({ color: 0xc7ccd3, roughness: 0.55, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.7 });
-    winMats.push(mat);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [mat, mat, M.light, M.light, mat, mat]);
-    mesh.position.set(bx, TOP + h / 2, bz);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    g.add(mesh);
-  });
-  const kit = new Kit();
-  kit.cyl(0.04, 0.08, 2.2, M.light, [-3.2, TOP + 7.2, -3.4], 8);
-  kit.box(1.6, 0.1, 1.6, M.tealSoft, [-0.4, TOP + 5.4, -3.6]);
-  // Rooftops: parapets, plant boxes and masts; a helipad on the low block.
-  const rr = rng(41);
-  blocks.forEach(([bx, bz, w, h, d], i) => {
-    const y = TOP + h;
-    kit.box(w, 0.12, 0.08, M.light, [bx, y, bz - d / 2 + 0.04]);
-    kit.box(w, 0.12, 0.08, M.light, [bx, y, bz + d / 2 - 0.04]);
-    kit.box(0.08, 0.12, d, M.light, [bx - w / 2 + 0.04, y, bz]);
-    kit.box(0.08, 0.12, d, M.light, [bx + w / 2 - 0.04, y, bz]);
-    if (i === 0 || i === 1 || i === 4) return;
-    for (let k = 0; k < 2; k++) {
-      kit.box(0.45, 0.3, 0.35, M.grey, [bx + (rr() - 0.5) * (w - 0.8), y, bz + (rr() - 0.5) * (d - 0.8)]);
-    }
-    if (h > 4) kit.cyl(0.02, 0.04, 1.2, M.light, [bx + w / 4, y, bz - d / 4], 6);
-  });
-  kit.cyl(0.75, 0.75, 0.06, M.dark, [-0.6, TOP + 3.2, -0.6], 24);
-  kit.add(new THREE.TorusGeometry(0.62, 0.04, 6, 32), M.teal, tf([-0.6, TOP + 3.27, -0.6], [Math.PI / 2, 0, 0]));
-  // Streets between the blocks.
-  const streets: [THREE.Vector3, THREE.Vector3][] = [
-    [new THREE.Vector3(-5.4, 0, -1.9), new THREE.Vector3(5.4, 0, -1.9)],
-    [new THREE.Vector3(1.1, 0, -5.4), new THREE.Vector3(1.1, 0, 5.4)],
-    [new THREE.Vector3(-1.95, 0, 5.4), new THREE.Vector3(-1.95, 0, -5.4)],
-  ];
-  for (const [a, b] of streets) {
-    const len = a.distanceTo(b);
-    const alongX = Math.abs(b.x - a.x) > 0.1;
-    kit.box(alongX ? len : 0.5, 0.03, alongX ? 0.5 : len, M.pad, [(a.x + b.x) / 2, TOP + 0.05, (a.z + b.z) / 2]);
-  }
-  for (const [lx, lz] of [[-4.8, -2.35], [-0.6, -2.35], [4.5, -2.35], [1.55, 4.6], [1.55, 0.8], [-2.3, 4.6], [-2.3, 0.4]] as const) {
-    kit.box(0.04, 0.7, 0.04, M.light, [lx, TOP, lz]);
-    kit.box(0.12, 0.04, 0.12, M.white_glow, [lx, TOP + 0.7, lz]);
-  }
-  g.add(kit.build());
-
-  // Traffic: head and tail lights moving both ways along each street.
-  const cars: { s: number; street: number; dir: 1 | -1; speed: number }[] = [];
-  const cr = rng(5);
-  streets.forEach((_, si) => {
-    for (let k = 0; k < 6; k++) cars.push({ s: cr(), street: si, dir: k % 2 ? 1 : -1, speed: 0.06 + cr() * 0.05 });
-  });
-  const carPos = new Float32Array(cars.length * 3);
-  const carCol = new Float32Array(cars.length * 3);
-  cars.forEach((c, i) => carCol.set(c.dir > 0 ? [2.2, 2.1, 1.9] : [2.4, 0.5, 0.25], i * 3));
-  const carGeo = new THREE.BufferGeometry();
-  carGeo.setAttribute("position", new THREE.BufferAttribute(carPos, 3));
-  carGeo.setAttribute("color", new THREE.BufferAttribute(carCol, 3));
-  const carMat = new THREE.PointsMaterial({
-    map: softDot, vertexColors: true, size: 4, sizeAttenuation: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  });
-  const carPts = new THREE.Points(carGeo, carMat);
-  carPts.frustumCulled = false;
-  g.add(carPts);
-  const tmp = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  const tower = pylon(9.5, 2.0, 2.2);
-  tower.object.position.set(3, TOP, 4.5);
-  g.add(tower.object);
-  const lights = [beacon(new THREE.Vector3(-3.2, TOP + 9.5, -3.4), 0), beacon(new THREE.Vector3(3, TOP + 9.6, 4.5), 2)];
-  for (const l of lights) g.add(l.object);
-  f.update = () => {
-    setFocus(f.focus);
-    deckMat.emissiveIntensity = 0.45 + 0.25 * Math.sin(clock.t * 1.6) + 0.5 * f.focus;
-    for (const l of lights) l.update();
-    cars.forEach((c, i) => {
-      const [a, b] = streets[c.street]!;
-      const t = (((c.s + clock.t * c.speed * c.dir) % 1) + 1) % 1;
-      tmp.copy(a).lerp(b, t);
-      side.set(b.z - a.z, 0, a.x - b.x).normalize().multiplyScalar(0.14 * c.dir);
-      carPos.set([tmp.x + side.x, TOP + 0.12, tmp.z + side.z], i * 3);
-    });
-    carGeo.attributes.position!.needsUpdate = true;
-    carMat.size = Math.max(2.5, view.pxPerUnit * 0.32);
-  };
-  return Object.assign(f, { tower });
 }

@@ -22,7 +22,7 @@ interface Kpi {
 function kpis(s: MonthStats): Kpi[] {
   return [
     { icon: "bolt", label: "Total generation", value: fmt(s.gen, 0), unit: "GWh", key: "hub" },
-    { icon: "plug", label: "Real demand", value: fmt(s.demand, 0), unit: "GWh", key: "city" },
+    { icon: "plug", label: "Real demand", value: fmt(s.demand, 0), unit: "GWh", key: "hub" },
     { icon: "coins", label: "Avg spot price", value: fmt(s.priceAvg, 0), unit: "COP/kWh", key: "hub" },
     { icon: "leaf", label: "Renewable share", value: fmt(s.renewableShare, 1), unit: "%", key: "hub" },
     { icon: "cloud", label: "Grid CO₂ factor", value: fmt(s.co2Factor, 0), unit: "g/kWh", key: "hub" },

@@ -1,6 +1,5 @@
 // The isometric grid world: every plant type feeds the central energy hub through glowing
-// conduits; the hub feeds the substation, whose transmission line carries the energy to
-// the city. Objects and labels are clickable; selecting one calls `onSelect`.
+// conduits. Objects and labels are clickable; selecting one calls `onSelect`.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -9,10 +8,10 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { catenary, clock, conduit, floor, motes, view, wires } from "./fx";
+import { clock, conduit, floor, motes, view } from "./fx";
 import type { Flow } from "./fx";
 import { approach, BG } from "./kit";
-import { city, cogen, hub, hydro, pylon, solar, substation, thermal, TOP, wind } from "./models";
+import { cogen, hub, hydro, solar, thermal, wind } from "./models";
 import type { Facility, NodeKey } from "./models";
 
 export type { NodeKey } from "./models";
@@ -29,9 +28,9 @@ export interface WorldLabel {
 
 const S = 18;
 const DIR = new THREE.Vector3(1, 0.95, 1).normalize();
-const HOME = new THREE.Vector3(-6.5, 0, -6.5);
+const HOME = new THREE.Vector3(-11, 0, -2);
 /** Phones have no KPI row over the scene, so they center lower. */
-const HOME_COMPACT = new THREE.Vector3(-5.5, 0, -5.5);
+const HOME_COMPACT = new THREE.Vector3(-12.5, 0, -5.5);
 const v3 = (x: number, z: number, y = 0.36) => new THREE.Vector3(x, y, z);
 
 export class World {
@@ -97,11 +96,9 @@ export class World {
     scene.add(floor());
     scene.add(this.dust.object);
     this.hydroNode = hydro(-S, -S);
-    const sub = substation(S, 0);
-    const town = city(S, -S);
-    this.facilities = [hub(), this.hydroNode, thermal(0, -S), solar(-S, 0), wind(-S, S), cogen(0, S), sub, town];
+    this.facilities = [hub(), this.hydroNode, thermal(0, -S), solar(-S, 0), wind(-S, S), cogen(0, S)];
     for (const f of this.facilities) scene.add(f.group);
-    this.buildFlows(sub.tower, town.tower);
+    this.buildFlows();
 
     // Camera, controls, post-processing.
     this.camera.position.copy(HOME).addScaledVector(DIR, 160);
@@ -151,14 +148,13 @@ export class World {
     this.loop();
   }
 
-  private buildFlows(subTower: { object: THREE.Object3D; tips: THREE.Vector3[] }, cityTower: { object: THREE.Object3D; tips: THREE.Vector3[] }) {
+  private buildFlows() {
     const routes: [NodeKey, THREE.Vector3[]][] = [
       ["hydro", [v3(-11, -13), v3(-8, -13), v3(-8, -3.5), v3(-3.9, -3.5)]],
       ["thermal", [v3(0, -12.4), v3(0, -5.25)]],
       ["solar", [v3(-12.4, 0.4), v3(-5.25, 0.4)]],
       ["wind", [v3(-12.4, 14), v3(-8, 14), v3(-8, 3.5), v3(-3.9, 3.5)]],
       ["cogen", [v3(-1.5, 13), v3(-1.5, 5.05)]],
-      ["grid", [v3(5.25, 0), v3(12.6, 0)]],
     ];
     for (const [key, pts] of routes) {
       const flow = conduit(pts);
@@ -166,23 +162,6 @@ export class World {
       this.scene.add(flow.object);
       this.flows.set(key, [flow]);
     }
-    // Transmission line: substation tower -> middle tower -> city tower.
-    const mid = pylon(9.5, 2.0, 2.2);
-    mid.object.position.set(S + 3, TOP - 0.86, -9);
-    this.scene.add(mid.object);
-    subTower.object.updateWorldMatrix(true, false);
-    cityTower.object.updateWorldMatrix(true, false);
-    const world = (o: THREE.Object3D, p: THREE.Vector3) => p.clone().applyMatrix4(o.matrixWorld);
-    const spans = subTower.tips.map((tip, i) => {
-      const a = world(subTower.object, tip);
-      const b = mid.tips[i]!.clone().add(mid.object.position);
-      const c = world(cityTower.object, cityTower.tips[i]!);
-      return [...catenary(a, b, 0.8), ...catenary(b, c, 0.8).slice(1)];
-    });
-    const line = wires(spans, 2);
-    line.object.userData.node = "city";
-    this.scene.add(line.object);
-    this.flows.set("city", [line]);
   }
 
   // ---- public API --------------------------------------------------------------------
@@ -323,7 +302,7 @@ export class World {
     const aspect = w / h;
     const compact = w < 640;
     // Half the visible height in world units, so the whole world fits.
-    const half = compact ? Math.max(15, 28 / aspect) : Math.max(23, 39 / aspect);
+    const half = compact ? Math.max(15, 27 / aspect) : Math.max(23, 32 / aspect);
     Object.assign(this.camera, { left: -half * aspect, right: half * aspect, top: half, bottom: -half });
     this.camera.updateProjectionMatrix();
     this.container.classList.toggle("compact", compact);

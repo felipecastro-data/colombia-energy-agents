@@ -116,7 +116,6 @@ button { cursor: pointer; }
 .world.compact .wl-title { display: none; }
 .world.compact .wl-abbr { display: inline; }
 .world.compact .wlabel { font-size: 10px; }
-.world.compact .wlabel[data-node="grid"], .world.compact .wlabel[data-node="city"] { display: none; }
 
 /* ---- frosted card ---- */
 .fcard { position: absolute; z-index: 4; top: 72px; right: 58px; width: 390px; max-height: calc(100% - 150px); overflow-y: auto;

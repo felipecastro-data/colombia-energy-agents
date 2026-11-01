@@ -85,8 +85,7 @@ device, even with the Mac off, and can be added to the iPhone home screen.
 
 - **3D grid world (Three.js):** month-to-date figures for the chosen month. Each
   plant type (hydro, thermal, solar, wind, cogeneration) feeds the central energy
-  hub through animated conduits; the hub feeds a substation whose transmission line
-  reaches the city (demand). Click any facility for a card with its figures: hydro
+  hub through animated conduits. Click any facility for a card with its figures: hydro
   adds reservoir level and inflows, every type lists its largest plants. Below:
   market-wide panels and charts. On phones, a bottom tab bar (World, Trends, Ask,
   Reports) shows one section at a time.

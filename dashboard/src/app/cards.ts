@@ -192,18 +192,13 @@ function sourceCard(host: HTMLElement, key: Source, ctx: CardContext) {
   requestAnimationFrame(() => draw(canvas, stats.dates, datasets, { unit: "GWh", zero: true, digits: 1, ...(key === "hydro" ? { y2: { unit: "%", digits: 1 } } : {}) }));
 }
 
-function hubCard(host: HTMLElement, key: NodeKey, ctx: CardContext) {
+function hubCard(host: HTMLElement, ctx: CardContext) {
   const { stats } = ctx;
-  const title = key === "city" ? "Demand" : key === "grid" ? "National grid" : "Total energy";
   host.append(
-    head(key === "city" ? "city" : key === "grid" ? "grid" : "bolt", TEAL, title, `${monthLabel(stats.month)} · month to date`, ctx.onClose),
-    key === "city"
-      ? hero(fmt(stats.demand, 0), "GWh", "real demand this month", null, TEAL)
-      : hero(fmt(stats.gen, 0), "GWh", "total energy produced", stats.renewableShare, TEAL),
+    head("bolt", TEAL, "Total energy", `${monthLabel(stats.month)} · month to date`, ctx.onClose),
+    hero(fmt(stats.gen, 0), "GWh", "total energy produced", stats.renewableShare, TEAL),
     tiles([
-      key === "city"
-        ? { label: "Total generation", value: fmt(stats.gen, 0), unit: "GWh", note: `${fmt(stats.gen / Math.max(1, stats.rows.length), 1)} GWh per day` }
-        : { label: "Real demand", value: fmt(stats.demand, 0), unit: "GWh", note: `${fmt(stats.demand / Math.max(1, stats.rows.length), 1)} GWh per day` },
+      { label: "Real demand", value: fmt(stats.demand, 0), unit: "GWh", note: `${fmt(stats.demand / Math.max(1, stats.rows.length), 1)} GWh per day` },
       { label: "Generation − demand", value: (stats.balance >= 0 ? "+" : "") + fmt(stats.balance, 0), unit: "GWh", note: "exports, losses and own use" },
       { label: "Spot price (avg)", value: fmt(stats.priceAvg, 0), unit: "COP/kWh", ...change(stats.priceAvg, stats.prevPriceAvg, stats.month) },
       { label: "Price range (hourly)", value: `${fmt(stats.priceLow?.value, 0)}–${fmt(stats.priceHigh?.value, 0)}`, unit: "COP/kWh",
@@ -242,7 +237,7 @@ function hubCard(host: HTMLElement, key: NodeKey, ctx: CardContext) {
 
 export function renderCard(host: HTMLElement, key: NodeKey, ctx: CardContext) {
   host.replaceChildren();
-  if (key === "hub" || key === "grid" || key === "city") hubCard(host, key, ctx);
+  if (key === "hub") hubCard(host, ctx);
   else sourceCard(host, key, ctx);
   sweep();
 }

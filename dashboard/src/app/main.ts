@@ -32,10 +32,6 @@ function worldLabels(s: MonthStats): WorldLabel[] {
   const labels: WorldLabel[] = [
     { key: "hub", title: "Total energy", abbr: "Total", color: "#19d4b4", short: gwh(s.gen),
       rows: [["Generated", gwh(s.gen)], ["Renewables", `${fmt(s.renewableShare, 0)}%`]] },
-    { key: "grid", title: "Substation", abbr: "Grid", color: "#19d4b4", short: `${fmt(s.priceAvg, 0)} COP`,
-      rows: [["Spot price", `${fmt(s.priceAvg, 0)} COP/kWh`], ["Gen − demand", `${s.balance >= 0 ? "+" : ""}${fmt(s.balance, 0)} GWh`]] },
-    { key: "city", title: "Demand", abbr: "Demand", color: "#f2c14e", short: gwh(s.demand),
-      rows: [["Real demand", gwh(s.demand)], ["Peak day", s.peakDemand ? `${fmt(s.peakDemand.value, 1)} GWh` : "–"]] },
   ];
   for (const info of SOURCES) {
     const src = s.sources[info.key];
@@ -54,7 +50,7 @@ function worldLabels(s: MonthStats): WorldLabel[] {
 function updateWorld() {
   const s = state.stats;
   if (!state.world || !s) return;
-  const shares: Partial<Record<NodeKey, number>> = { hub: 1, grid: 0.8, city: 0.8 };
+  const shares: Partial<Record<NodeKey, number>> = { hub: 1 };
   for (const info of SOURCES) shares[info.key] = s.sources[info.key].share / 100;
   state.world.setData(shares, s.reservoir.end, worldLabels(s));
 }
