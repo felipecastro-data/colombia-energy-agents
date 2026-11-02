@@ -115,10 +115,16 @@ async function dashboard(env: Env): Promise<DashboardResponse> {
 
 const TOP_PLANTS = 10;
 
-/** Generation per plant type over a month (yyyy-mm), with each type's largest plants. */
-async function monthPlants(env: Env, month: string): Promise<MonthPlants> {
+/**
+ * Generation per plant type over a month (yyyy-mm), with each type's largest plants.
+ * `through` (yyyy-mm-dd) stops at the page's last complete day, so preliminary days
+ * don't count here while the month's totals leave them out.
+ */
+async function monthPlants(env: Env, month: string, through: string | null): Promise<MonthPlants> {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400, "bad month");
-  const [first, last] = [month + "-01", month + "-31"];
+  if (through !== null && !/^\d{4}-\d{2}-\d{2}$/.test(through)) throw new HttpError(400, "bad through date");
+  const first = month + "-01";
+  const last = through !== null && through < month + "-31" ? through : month + "-31";
   // Summed in SQLite, so the Worker never parses a month of per-plant JSON itself.
   const [rows, days] = await env.DB.batch([
     env.DB.prepare(
@@ -175,7 +181,10 @@ async function ownerApi(req: Request, env: Env, path: string): Promise<Response>
   if (path === "/api/dashboard") return json(await dashboard(env));
   if (path === "/api/questions") return json(await questions(env));
   if (path === "/api/ask") return json(await ask(req, env));
-  if (path.startsWith("/api/month/")) return json(await monthPlants(env, path.slice("/api/month/".length)));
+  if (path.startsWith("/api/month/")) {
+    const through = new URL(req.url).searchParams.get("through");
+    return json(await monthPlants(env, path.slice("/api/month/".length), through));
+  }
   if (path.startsWith("/api/reports/")) return json(await report(env, decodeURIComponent(path.slice("/api/reports/".length))));
   throw new HttpError(404, "not found");
 }

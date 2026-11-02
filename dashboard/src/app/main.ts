@@ -100,11 +100,12 @@ function closeCard() {
 
 // ---- month ---------------------------------------------------------------------------------
 
-async function loadPlants(month: string) {
+/** Per-plant totals over the same complete days as the month's stats (`through`). */
+async function loadPlants(month: string, through: string | null) {
   if (state.plants.has(month)) return;
   state.loadingMonth = month;
   try {
-    state.plants.set(month, await api.getMonth(month));
+    state.plants.set(month, await api.getMonth(month, through));
   } catch (e) {
     console.error(e);
   } finally {
@@ -127,7 +128,7 @@ function render() {
 function setMonth(month: string) {
   state.month = month;
   render();
-  void loadPlants(month);
+  void loadPlants(month, state.stats?.through ?? null);
 }
 
 function fillMonths(months: string[], selected: string) {

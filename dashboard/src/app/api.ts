@@ -28,7 +28,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const getDashboard = () => call<DashboardResponse>("/api/dashboard");
 export const getQuestions = () => call<QuestionsResponse>("/api/questions");
-export const getMonth = (month: string) => call<MonthPlants>("/api/month/" + encodeURIComponent(month));
+export const getMonth = (month: string, through: string | null) =>
+  call<MonthPlants>("/api/month/" + encodeURIComponent(month) + (through ? "?through=" + encodeURIComponent(through) : ""));
 export const getReport = (name: string) => call<Report>("/api/reports/" + encodeURIComponent(name));
 export const ask = (question: string, mode: Mode) =>
   call<Question>("/api/ask", {
