@@ -113,7 +113,7 @@ async function dashboard(env: Env): Promise<DashboardResponse> {
   };
 }
 
-const TOP_PLANTS = 6;
+const TOP_PLANTS = 10;
 
 /** Generation per plant type over a month (yyyy-mm), with each type's largest plants. */
 async function monthPlants(env: Env, month: string): Promise<MonthPlants> {
