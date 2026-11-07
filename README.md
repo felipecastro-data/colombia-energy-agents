@@ -91,46 +91,41 @@ Database snapshot from 2026-11-06.
 ## Architecture
 
 ```mermaid
-flowchart LR
-    XM[("XM public API<br/>servapibi.xm.com.co")]
+flowchart TB
+    USER(["Owner<br/>phone or browser"])
+    XM[("XM public API")]
 
-    subgraph Mac["Mac (Claude Pro plan)"]
-        direction TB
-        LD["launchd<br/>refresh_daily.sh · web_bridge.py poll"]
-        FETCH["xm_fetch.py"]
-        DUCK[("DuckDB<br/>data/energy.duckdb")]
+    subgraph CF["Cloudflare, always on"]
+        ACCESS["Cloudflare Access"]
+        WORKER["Worker<br/>page · API · cron"]
+        D1[("D1<br/>daily · plant_gen · questions · reports")]
+        ACCESS --> WORKER --> D1
+    end
+
+    subgraph MAC["Mac, on a Claude Pro plan"]
+        LD["launchd"]
         BRIDGE["web_bridge.py"]
+        FETCH["xm_fetch.py"]
         ORCH{{"Orchestrator<br/>claude -p + CLAUDE.md"}}
         DE["data-engineer<br/>Sonnet"]
         AN["analyst<br/>Haiku"]
         RE["reporter<br/>Haiku"]
         FC["fact-checker<br/>Haiku"]
+        DUCK[("DuckDB")]
         REPORTS[/"reports/*.md"/]
 
-        LD --> FETCH
-        LD --> BRIDGE
-        FETCH --> DUCK
-        BRIDGE --> ORCH
+        LD --> BRIDGE --> ORCH
+        LD -->|"daily, no AI"| FETCH
         ORCH --> DE & AN & RE & FC
-        DE --> FETCH
-        AN -->|"query.py, read-only"| DUCK
-        FC -->|"query.py, read-only"| DUCK
+        DE --> FETCH --> DUCK
+        AN -->|"read-only SQL"| DUCK
+        FC -->|"read-only SQL"| DUCK
         RE --> REPORTS
     end
 
-    subgraph CF["Cloudflare (always on)"]
-        direction TB
-        ACCESS["Cloudflare Access"]
-        WORKER["Worker<br/>page · API · cron"]
-        D1[("D1<br/>daily · plant_gen<br/>questions · reports")]
-        ACCESS --> WORKER --> D1
-    end
-
-    USER(["Owner<br/>phone or browser"])
-
-    XM -->|"daily, no AI"| FETCH
-    XM -->|"cron, one day per run"| WORKER
     USER --> ACCESS
+    XM -->|"cron, one day per run"| WORKER
+    XM --> FETCH
     BRIDGE -->|"service token + bearer"| ACCESS
 ```
 
@@ -222,6 +217,7 @@ against the usual ~240 GWh/day, so those days look preliminary.
 ### Spot price trend
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#0E9F8E"}}}}%%
 xychart-beta
     title "Weekly average spot price (COP/kWh, week starting)"
     x-axis ["Aug 31", "Sep 7", "Sep 14", "Sep 21", "Sep 28", "Oct 5", "Oct 12", "Oct 19", "Oct 26"]
@@ -239,6 +235,7 @@ Prices in COP/kWh. The October average was **10.9% below** September's.
 ### The evening peak
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#0E9F8E"}}}}%%
 xychart-beta
     title "Average spot price by hour of day (COP/kWh)"
     x-axis ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24"]
@@ -252,13 +249,13 @@ A daily average hides most of this.
 ### Generation mix
 
 ```mermaid
+%%{init: {"themeVariables": {"pie1": "#3B82F6", "pie2": "#F4714E", "pie3": "#F5B83D", "pie4": "#7BD672", "pie5": "#A78BFA"}}}%%
 pie showData
     title Generation by source (GWh, 15,575 total)
     "Hydro" : 8852
     "Thermal" : 5323
     "Solar" : 1223
-    "Cogeneration" : 148
-    "Wind" : 29
+    "Cogeneration + wind" : 177
 ```
 
 | Source | GWh | Share |
@@ -272,6 +269,7 @@ pie showData
 ### Hydrology
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#0E9F8E"}}}}%%
 xychart-beta
     title "Inflows as % of historical mean, by week"
     x-axis ["Aug 31", "Sep 7", "Sep 14", "Sep 21", "Sep 28", "Oct 5", "Oct 12", "Oct 19", "Oct 26"]
