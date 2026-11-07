@@ -495,8 +495,8 @@ background jobs from those folders ("Operation not permitted").
 You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the design.
 
 1. In [`dashboard/wrangler.jsonc`](dashboard/wrangler.jsonc), replace the author's values:
-   `database_id` (from `npx wrangler d1 create colombia-energy`), `OWNER_EMAIL`,
-   `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`.
+   `database_id` (from `npx wrangler d1 create colombia-energy`), `ACCESS_TEAM_DOMAIN`
+   and `ACCESS_AUD`.
 2. In Cloudflare Zero Trust, create an **Access application** on the Worker's domain, with
    a policy that allows only your email, and a **service token** for the Mac.
 3. Build, migrate and deploy:
@@ -505,7 +505,14 @@ You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the
    cd dashboard && npm install && npm test && npm run deploy
    ```
 
-4. Pair the Mac, replacing `<worker>` with your Worker's address:
+4. Store your email as a Worker secret, from `dashboard/`. Until it is set, the Worker
+   returns an error instead of the page:
+
+   ```bash
+   npx wrangler secret put OWNER_EMAIL
+   ```
+
+5. Pair the Mac, replacing `<worker>` with your Worker's address:
 
    ```bash
    .venv/bin/python scripts/web_bridge.py pair --url https://<worker>.workers.dev
@@ -519,7 +526,7 @@ You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the
    .venv/bin/python scripts/web_bridge.py push-reports
    ```
 
-5. Give background jobs a Claude sign-in, then install the bridge. They can't use the
+6. Give background jobs a Claude sign-in, then install the bridge. They can't use the
    desktop app's sign-in, and the terminal CLI's login expires:
 
    ```bash
@@ -537,7 +544,7 @@ You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the
 Run `pair` again to rotate the bearer token.
 
 **Local development:** create `dashboard/.dev.vars` (git-ignored) with `DEV_AUTH_BYPASS=1`,
-which skips Access on localhost only. Run `npm run db:migrate:local` once, then `npm run dev`
+which skips Access on localhost only, and `OWNER_EMAIL=owner@example.com`. Run `npm run db:migrate:local` once, then `npm run dev`
 (port 8787), and trigger the cron with `curl "http://127.0.0.1:8787/__scheduled"`.
 
 ## Security and privacy
@@ -546,7 +553,7 @@ which skips Access on localhost only. Run `npm run db:migrate:local` once, then 
   Worker also verifies the Access token on every request
   ([`access.ts`](dashboard/src/worker/access.ts)). It refuses everything while
   `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` are empty.
-- **Owner only.** The page and `/api/*` are served only to `OWNER_EMAIL`.
+- **Owner only.** The page and `/api/*` are served only to `OWNER_EMAIL`, a Worker secret.
 - **The Mac can't be told what to run.** `/api/mac` needs the Mac's bearer token, and that
   API can read queued questions and write answers, but never queue one.
 - **Credentials stay out of git.** The Worker stores only the SHA-256 of the bearer token.

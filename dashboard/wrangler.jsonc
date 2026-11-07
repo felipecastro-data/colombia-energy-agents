@@ -29,7 +29,8 @@
     "crons": ["*/10 * * * *"]
   },
   "vars": {
-    "OWNER_EMAIL": "felipe9393@icloud.com",
+    // OWNER_EMAIL is a secret, to keep it out of this public repo:
+    // npx wrangler secret put OWNER_EMAIL
     // From Zero Trust: the team domain (e.g. "myteam.cloudflareaccess.com") and the
     // Access application's AUD tag. Until both are set, every request is refused.
     "ACCESS_TEAM_DOMAIN": "odd-paper-fda0.cloudflareaccess.com",

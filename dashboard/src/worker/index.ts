@@ -22,6 +22,7 @@ import { bogotaDate } from "./time.ts";
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  /** Secret: the only email allowed to open the dashboard. */
   OWNER_EMAIL: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
