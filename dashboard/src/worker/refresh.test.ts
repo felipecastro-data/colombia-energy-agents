@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKFILL_DAYS, pickWork } from "./refresh.ts";
+import { BACKFILL_DAYS, pickWork, REVISE_DAYS } from "./refresh.ts";
 import { addDays } from "./time.ts";
 
 // 2026-11-01 15:00 UTC = 10:00 in Bogotá, so "yesterday" is 2026-10-31.
@@ -46,7 +46,12 @@ describe("pickWork", () => {
   });
 
   it("leaves older days alone", () => {
-    const m = stored((d) => (d < "2026-10-28" ? OLD : FRESH));
+    const oldest = addDays("2026-10-31", 1 - REVISE_DAYS);
+    const m = stored((d) => (d < oldest ? OLD : FRESH));
+    expect(pickWork(NOW, m, PLANTS)).toBeNull();
+    m.set(oldest, OLD);
+    expect(pickWork(NOW, m, PLANTS)).toEqual({ kind: "day", date: oldest });
+    m.set(oldest, FRESH);
     expect(pickWork(NOW, m, PLANTS)).toBeNull();
   });
 });

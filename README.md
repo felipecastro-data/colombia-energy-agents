@@ -330,7 +330,8 @@ home screen.
 - **Panels and charts:** generation by source, spot price, supply and emissions, demand vs
   generation, and the grid CO₂ factor.
 - **Its own data refresh:** a cron every 10 minutes fetches one day from XM (missing days
-  newest first, then the last 4 days every 6 hours, since XM revises them), keeping about
+  newest first, then the last 10 days every 6 hours, since XM revises them and posts
+  full demand only ~5 days late), keeping about
   120 days. One day per run keeps it inside the free plan's CPU limit.
 - **Ask the agent team:** questions go to the `questions` table. The Mac
   (`scripts/web_bridge.py`, polled every minute by launchd) runs the agents with

@@ -12,8 +12,12 @@ import type { PlantTypes } from "./xm.ts";
 import { addDays, bogotaDate } from "./time.ts";
 
 export const BACKFILL_DAYS = 120;
-/** XM publishes with a 1–3 day lag and revises recent days, so re-fetch these. */
-export const REVISE_DAYS = 4;
+/**
+ * XM revises recent days, so re-fetch these. Its first DemaReal for a day is partial
+ * (~60 of ~240 GWh) and the full figure lands about 5 days later, so 4 days froze
+ * November at the partial value and the page hid it as preliminary.
+ */
+export const REVISE_DAYS = 10;
 const REVISE_AFTER_MS = 6 * 3600 * 1000;
 const PLANTS_MAX_AGE_MS = 7 * 86400 * 1000;
 
