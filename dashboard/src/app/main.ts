@@ -151,20 +151,10 @@ function fillMonths(months: string[], selected: string) {
 type Theme = "light" | "dark";
 const THEME_KEY = "theme";
 
-/** The viewer's last choice, else the system setting. */
-function initialTheme(): Theme {
-  try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch {
-    // storage unavailable: fall back to the system setting
-  }
-  return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-}
-
 function setTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
   const light = theme === "light";
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = light ? "#e8edf5" : "#15171a";
   const button = $("#theme");
   const label = light ? "Switch to night theme" : "Switch to day theme";
   button.replaceChildren(icon(light ? "moon" : "solar", 16));
@@ -177,7 +167,8 @@ function setTheme(theme: Theme) {
 // ---- chrome --------------------------------------------------------------------------------
 
 function wireChrome() {
-  setTheme(initialTheme());
+  // public/theme.js already picked the theme (saved choice, else the system setting).
+  setTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
   $("#theme").addEventListener("click", () => {
     const next: Theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
     try {
