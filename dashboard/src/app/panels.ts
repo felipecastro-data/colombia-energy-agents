@@ -2,7 +2,7 @@
 // bottom row of charts. Figures that belong to one plant type stay in that type's card.
 
 import type { MonthPlants } from "../shared/types";
-import { area, bars, draw, line, AMBER, TEAL } from "./charts";
+import { area, bars, draw, line, accent, amber } from "./charts";
 import { $, badge, el, valueWithUnit } from "./dom";
 import { fmt, shortDate } from "./format";
 import { pctChange, prevMonth, SOURCES } from "./metrics";
@@ -22,7 +22,7 @@ interface Kpi {
 function kpis(s: MonthStats): Kpi[] {
   return [
     { icon: "bolt", label: "Total generation", value: fmt(s.gen, 0), unit: "GWh", key: "hub" },
-    { icon: "plug", label: "Real demand", value: fmt(s.demand, 0), unit: "GWh", key: "hub" },
+    { icon: "plug", label: "Real demand", value: fmt(s.demand, 0), unit: "GWh", key: "city" },
     { icon: "coins", label: "Avg spot price", value: fmt(s.priceAvg, 0), unit: "COP/kWh", key: "hub" },
     { icon: "leaf", label: "Renewable share", value: fmt(s.renewableShare, 1), unit: "%", key: "hub" },
     { icon: "cloud", label: "Grid CO₂ factor", value: fmt(s.co2Factor, 0), unit: "g/kWh", key: "hub" },
@@ -147,11 +147,11 @@ function renderGrid(s: MonthStats, plants: MonthPlants | null) {
 function renderCharts(s: MonthStats) {
   const dates = s.dates;
   draw($<HTMLCanvasElement>("#c-demand"), dates, [
-    area("Generation", s.genDaily, TEAL),
-    area("Demand", s.rows.map((r) => r.demand_gwh), AMBER, { borderDash: [5, 4], fill: false }),
+    area("Generation", s.genDaily, accent()),
+    area("Demand", s.rows.map((r) => r.demand_gwh), amber(), { borderDash: [5, 4], fill: false }),
   ], { unit: "GWh", digits: 1 });
   draw($<HTMLCanvasElement>("#c-mix"), dates, SOURCES.map((info) => line(info.label, s.sources[info.key].daily, info.color)), { unit: "GWh", digits: 1, zero: true });
-  draw($<HTMLCanvasElement>("#c-price"), dates, [bars("Spot price", s.rows.map((r) => r.price_avg), TEAL)], {
+  draw($<HTMLCanvasElement>("#c-price"), dates, [bars("Spot price", s.rows.map((r) => r.price_avg), accent())], {
     unit: "COP/kWh", digits: 0, zero: true,
     afterBody: (i) => {
       const r = s.rows[i];

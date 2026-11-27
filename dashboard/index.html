@@ -27,6 +27,7 @@
       <select id="month" aria-label="Month"></select>
     </label>
     <span class="pill" id="mac"><span class="dot"></span><span>Mac: checking…</span></span>
+    <button class="iconbtn theme-toggle" id="theme" type="button"></button>
     <span class="clock" id="clock"></span>
   </header>
 
@@ -67,7 +68,7 @@
     <div class="bottom tab-trends">
       <section class="panel chart">
         <h2><span class="tri"></span>Demand vs generation <em>GWh per day</em></h2>
-        <div class="legend"><span><i style="background:#19d4b4"></i>Generation</span><span><i class="dash"></i>Demand</span></div>
+        <div class="legend"><span><i style="background:var(--teal)"></i>Generation</span><span><i class="dash"></i>Demand</span></div>
         <div class="canvas"><canvas id="c-demand" role="img" aria-label="Daily generation and demand"></canvas></div>
       </section>
       <section class="panel chart">
@@ -77,7 +78,7 @@
       </section>
       <section class="panel chart">
         <h2><span class="tri"></span>Spot price <em>daily average, COP/kWh</em></h2>
-        <div class="legend"><span><i style="background:#19d4b4"></i>Average of the day's hours</span></div>
+        <div class="legend"><span><i style="background:var(--teal)"></i>Average of the day's hours</span></div>
         <div class="canvas"><canvas id="c-price" role="img" aria-label="Daily spot price"></canvas></div>
       </section>
       <section class="panel chart">

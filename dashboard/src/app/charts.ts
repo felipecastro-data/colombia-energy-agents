@@ -1,14 +1,15 @@
 // Chart.js charts for the global panels and the facility cards, styled like the rest of
-// the dark dashboard: glowing teal series, faint grids, compact ticks.
+// the dashboard: glowing accent series, faint grids, compact ticks. Colors come from the
+// CSS theme variables when a chart is drawn, so redrawing picks up a theme change.
 
 import Chart from "chart.js/auto";
 import type { ChartConfiguration, ChartDataset, ChartOptions, Plugin, ScriptableContext, TooltipItem } from "chart.js";
 import { fmt, shortDate, tickDigits } from "./format";
 
-export const TEAL = "#19d4b4";
-export const AMBER = "#f2c14e";
-
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+/** The theme's accent and amber, as 6-digit hex (gradients append an alpha byte). */
+export const accent = () => css("--teal");
+export const amber = () => css("--amber");
 const charts = new Map<HTMLCanvasElement, Chart>();
 
 // Vertical crosshair at the hovered day.
@@ -21,7 +22,7 @@ const crosshair: Plugin = {
     const { top, bottom } = chart.chartArea;
     const ctx = chart.ctx;
     ctx.save();
-    ctx.strokeStyle = "rgba(255,255,255,.25)";
+    ctx.strokeStyle = css("--chart-cross");
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(x, top);
@@ -36,7 +37,7 @@ const glow: Plugin = {
   id: "glow",
   beforeDatasetsDraw(chart) {
     chart.ctx.save();
-    chart.ctx.shadowColor = "rgba(25, 212, 180, .45)";
+    chart.ctx.shadowColor = accent() + "73";
     chart.ctx.shadowBlur = 10;
   },
   afterDatasetsDraw(chart) {
@@ -67,7 +68,7 @@ function options<T extends Kind>(dates: string[], o: Opts): ChartOptions<T> {
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: "rgba(18, 20, 23, .92)", borderColor: "rgba(25, 212, 180, .35)", borderWidth: 1,
+        backgroundColor: css("--tooltip"), borderColor: accent() + "59", borderWidth: 1,
         titleColor: css("--text"), bodyColor: css("--text-2"), padding: 9, boxPadding: 4, usePointStyle: true,
         callbacks: {
           title: (items) => (items[0] ? shortDate(dates[items[0].dataIndex] ?? "") : ""),
@@ -82,11 +83,11 @@ function options<T extends Kind>(dates: string[], o: Opts): ChartOptions<T> {
     },
     scales: {
       x: {
-        stacked: !!o.stacked, grid: { display: false }, border: { color: "rgba(255,255,255,.08)" },
+        stacked: !!o.stacked, grid: { display: false }, border: { color: css("--chart-axis") },
         ticks: { ...tick, maxRotation: 0, autoSkipPadding: 14, callback: (_v, i) => String(Number((dates[i] ?? "").slice(8))) },
       },
       y: {
-        stacked: !!o.stacked, beginAtZero: !!o.zero, grid: { color: "rgba(255,255,255,.05)" }, border: { display: false },
+        stacked: !!o.stacked, beginAtZero: !!o.zero, grid: { color: css("--chart-grid") }, border: { display: false },
         ticks: { ...tick, maxTicksLimit: 5, callback: (v, _i, ticks) => fmt(Number(v), tickDigits(ticks.map((t) => t.value))) },
       },
       ...(o.y2

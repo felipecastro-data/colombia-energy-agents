@@ -2,7 +2,7 @@
 // plant type (reservoir, inflows, its plants) live only in that type's card.
 
 import type { MonthPlants, TypePlants } from "../shared/types";
-import { area, bars, draw, line, sweep, TEAL, AMBER } from "./charts";
+import { area, bars, draw, line, sweep, accent, amber } from "./charts";
 import { badge, el, valueWithUnit } from "./dom";
 import { fmt, shortDate } from "./format";
 import { icon } from "./icons";
@@ -32,7 +32,7 @@ function ring(pct: number, color: string) {
     c.setAttribute("cy", "22");
     c.setAttribute("r", "18");
     c.setAttribute("fill", "none");
-    c.setAttribute("stroke", stroke);
+    c.style.stroke = stroke; // a style, so CSS variables work
     c.setAttribute("stroke-width", "4");
     c.setAttribute("stroke-linecap", "round");
     c.setAttribute("stroke-dasharray", dash);
@@ -40,7 +40,7 @@ function ring(pct: number, color: string) {
     return c;
   };
   const len = 2 * Math.PI * 18;
-  svg.append(mk("rgba(255,255,255,.08)", `${len} ${len}`), mk(color, `${(Math.max(0, Math.min(100, pct)) / 100) * len} ${len}`));
+  svg.append(mk("var(--tint-2)", `${len} ${len}`), mk(color, `${(Math.max(0, Math.min(100, pct)) / 100) * len} ${len}`));
   const wrap = el("div", "ring-wrap");
   wrap.append(svg, el("b", "", fmt(pct, pct < 10 ? 1 : 0) + "%"));
   return wrap;
@@ -187,18 +187,23 @@ function sourceCard(host: HTMLElement, key: Source, ctx: CardContext) {
   host.append(sec, plantList(type, info.color, ctx, days), footnote(stats));
   const datasets = [bars(info.label, s.daily, info.color)];
   if (key === "hydro") {
-    datasets.push(line("Reservoir", stats.rows.map((r) => r.reservoir_pct), TEAL, { yAxisID: "y2" }) as never);
+    datasets.push(line("Reservoir", stats.rows.map((r) => r.reservoir_pct), accent(), { yAxisID: "y2" }) as never);
   }
   requestAnimationFrame(() => draw(canvas, stats.dates, datasets, { unit: "GWh", zero: true, digits: 1, ...(key === "hydro" ? { y2: { unit: "%", digits: 1 } } : {}) }));
 }
 
-function hubCard(host: HTMLElement, ctx: CardContext) {
+function hubCard(host: HTMLElement, key: NodeKey, ctx: CardContext) {
   const { stats } = ctx;
+  const title = key === "city" ? "Demand" : key === "grid" ? "National grid" : "Total energy";
   host.append(
-    head("bolt", TEAL, "Total energy", `${monthLabel(stats.month)} · month to date`, ctx.onClose),
-    hero(fmt(stats.gen, 0), "GWh", "total energy produced", stats.renewableShare, TEAL),
+    head(key === "city" ? "city" : key === "grid" ? "grid" : "bolt", accent(), title, `${monthLabel(stats.month)} · month to date`, ctx.onClose),
+    key === "city"
+      ? hero(fmt(stats.demand, 0), "GWh", "real demand this month", null, accent())
+      : hero(fmt(stats.gen, 0), "GWh", "total energy produced", stats.renewableShare, accent()),
     tiles([
-      { label: "Real demand", value: fmt(stats.demand, 0), unit: "GWh", note: `${fmt(stats.demand / Math.max(1, stats.rows.length), 1)} GWh per day` },
+      key === "city"
+        ? { label: "Total generation", value: fmt(stats.gen, 0), unit: "GWh", note: `${fmt(stats.gen / Math.max(1, stats.rows.length), 1)} GWh per day` }
+        : { label: "Real demand", value: fmt(stats.demand, 0), unit: "GWh", note: `${fmt(stats.demand / Math.max(1, stats.rows.length), 1)} GWh per day` },
       { label: "Generation − demand", value: (stats.balance >= 0 ? "+" : "") + fmt(stats.balance, 0), unit: "GWh", note: "exports, losses and own use" },
       { label: "Spot price (avg)", value: fmt(stats.priceAvg, 0), unit: "COP/kWh", ...change(stats.priceAvg, stats.prevPriceAvg, stats.month) },
       { label: "Price range (hourly)", value: `${fmt(stats.priceLow?.value, 0)}–${fmt(stats.priceHigh?.value, 0)}`, unit: "COP/kWh",
@@ -230,14 +235,14 @@ function hubCard(host: HTMLElement, ctx: CardContext) {
   sec.append(box);
   host.append(mix, sec, footnote(stats));
   requestAnimationFrame(() => draw(canvas, stats.dates, [
-    area("Generation", stats.genDaily, TEAL),
-    line("Demand", stats.rows.map((r) => r.demand_gwh), AMBER, { borderDash: [5, 4] }),
+    area("Generation", stats.genDaily, accent()),
+    line("Demand", stats.rows.map((r) => r.demand_gwh), amber(), { borderDash: [5, 4] }),
   ], { unit: "GWh", digits: 1 }));
 }
 
 export function renderCard(host: HTMLElement, key: NodeKey, ctx: CardContext) {
   host.replaceChildren();
-  if (key === "hub") hubCard(host, ctx);
+  if (key === "hub" || key === "grid" || key === "city") hubCard(host, key, ctx);
   else sourceCard(host, key, ctx);
   sweep();
 }

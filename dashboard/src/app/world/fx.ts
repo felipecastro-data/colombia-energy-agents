@@ -1,8 +1,8 @@
-// Animated effects: energy flowing along grid lines, the grid floor, water,
-// steam and glows. Shader colors are linear; the OutputPass tone-maps them.
+// Animated effects: energy flowing along grid lines and overhead wires, the grid floor,
+// water, steam and glows. Shader colors are linear; the OutputPass tone-maps them.
 
 import * as THREE from "three";
-import { BG, canvasTexture, M, TEAL } from "./kit";
+import { BG, canvasTexture, M, softDot, TEAL } from "./kit";
 
 export const clock = { t: 0 };
 /** CSS pixels per world unit and the device pixel ratio, for particle sizes under the orthographic camera. */
@@ -82,12 +82,13 @@ export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
   const uniforms = {
     uTime: { value: 0 }, uLen: { value: len }, uSpeed: { value: 4 }, uLevel: { value: 0.5 },
     uFocus: { value: 0 }, uColor: { value: TEAL.clone() }, uWidth: { value: width }, uLanes: { value: lanes },
+    uLight: { value: 0 },
   };
   const mesh = new THREE.Mesh(ribbon(path, width), new THREE.ShaderMaterial({
     uniforms,
     vertexShader: VERT_UV,
     fragmentShader: /* glsl */ `
-      uniform float uTime, uLen, uSpeed, uLevel, uFocus, uWidth, uLanes;
+      uniform float uTime, uLen, uSpeed, uLevel, uFocus, uWidth, uLanes, uLight;
       uniform vec3 uColor;
       varying vec2 vUv;
       const float GAP = 0.26;
@@ -103,12 +104,14 @@ export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
         float pulse = smoothstep(0.55, 0.92, p) * (1.0 - smoothstep(0.92, 0.985, p));
         float bed = exp(-y * y / 0.16);
         float lit = 0.5 + 0.6 * uFocus + pulse * (1.1 + 1.8 * uLevel);
-        vec3 c = uColor * (core * lit * 1.2 + halo * lit * 0.35 + bed * (0.05 + 0.1 * uFocus));
-        gl_FragColor = vec4(c, 1.0);
+        float a = core * lit * 1.2 + halo * lit * 0.35 + bed * (0.05 + 0.1 * uFocus);
+        // Night: added light on the dark floor. Day: ink over the light floor (normal blending).
+        gl_FragColor = uLight > 0.5 ? vec4(uColor, clamp(a * 0.8, 0.0, 1.0)) : vec4(uColor * a, 1.0);
       }`,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }));
   mesh.renderOrder = 2;
+  mesh.material.userData.dayBlend = true;
   const flow: Flow = {
     object: mesh, level: 0.5, focus: 0,
     update() {
@@ -129,6 +132,42 @@ export function catenary(a: THREE.Vector3, b: THREE.Vector3, sag = 0.9, n = 24):
     pts.push(a.clone().lerp(b, t).add(new THREE.Vector3(0, -sag * 4 * t * (1 - t), 0)));
   }
   return pts;
+}
+
+const wireMat = new THREE.LineBasicMaterial({ color: 0x9fb3bd, transparent: true, opacity: 0.75 });
+
+/** Overhead wires with glowing pulses travelling from the first to the last point. */
+export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
+  const group = new THREE.Group();
+  const curves = spans.map((pts) => new THREE.CatmullRomCurve3(pts));
+  for (const pts of spans) group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
+  const n = curves.length * pulsesPerWire;
+  const pos = new Float32Array(n * 3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    map: softDot, color: new THREE.Color(0.25, 2.6, 2.1), size: 6, sizeAttenuation: false,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  group.add(points);
+  const tmp = new THREE.Vector3();
+  const flow: Flow = {
+    object: group, level: 0.6, focus: 0,
+    update() {
+      const speed = 0.12 + 0.25 * flow.level;
+      curves.forEach((c, i) => {
+        for (let k = 0; k < pulsesPerWire; k++) {
+          c.getPointAt((clock.t * speed + k / pulsesPerWire + i * 0.13) % 1, tmp);
+          pos.set([tmp.x, tmp.y, tmp.z], (i * pulsesPerWire + k) * 3);
+        }
+      });
+      geo.attributes.position!.needsUpdate = true;
+      mat.size = Math.min(16, Math.max(4, view.pxPerUnit * (0.75 + 0.3 * flow.focus)));
+    },
+  };
+  return flow;
 }
 
 /** The dark floor with a faint tile grid fading into the background. */
@@ -285,6 +324,22 @@ export function underGlow(w: number, d: number) {
   mesh.position.y = 0.03;
   mesh.renderOrder = 1;
   return mesh;
+}
+
+/** Faint emissive grid for a platform's top. */
+export function gridTexture(cells = 8) {
+  const tex = canvasTexture(256, 256, (ctx) => {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    for (let i = 0; i <= cells; i++) {
+      const v = 1 + (i * 254) / cells;
+      ctx.beginPath(); ctx.moveTo(v, 0); ctx.lineTo(v, 256); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(256, v); ctx.stroke();
+    }
+  });
+  return tex;
 }
 
 /** Blinking aviation light. */

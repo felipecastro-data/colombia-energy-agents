@@ -325,8 +325,12 @@ home screen.
 
 - **3D grid world (Three.js):** month-to-date figures for the chosen month. Each plant type
   (hydro, thermal, solar, wind, cogeneration) feeds a central energy hub through glowing
-  grid lines. Click a facility for a card with its figures: hydro adds reservoir level and
+  grid lines; the hub feeds a substation whose transmission line reaches the city (demand).
+  Click a facility for a card with its figures: hydro adds reservoir level and
   inflows, and every type lists its top 10 plants, counting only complete days.
+- **Day and night themes:** the sun/moon button in the header switches the whole page,
+  3D world included, between a light and a dark look. It starts from the system setting
+  and remembers the viewer's choice.
 - **Panels and charts:** generation by source, spot price, supply and emissions, demand vs
   generation, and the grid CO₂ factor.
 - **Its own data refresh:** a cron every 10 minutes fetches one day from XM (missing days

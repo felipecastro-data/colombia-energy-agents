@@ -30,8 +30,12 @@ const state: {
 function worldLabels(s: MonthStats): WorldLabel[] {
   const gwh = (v: number) => `${fmt(v, v < 100 ? 1 : 0)} GWh`;
   const labels: WorldLabel[] = [
-    { key: "hub", title: "Total energy", abbr: "Total", color: "#19d4b4", short: gwh(s.gen),
+    { key: "hub", title: "Total energy", abbr: "Total", color: "var(--teal)", short: gwh(s.gen),
       rows: [["Generated", gwh(s.gen)], ["Renewables", `${fmt(s.renewableShare, 0)}%`]] },
+    { key: "grid", title: "Substation", abbr: "Grid", color: "var(--teal)", short: `${fmt(s.priceAvg, 0)} COP`,
+      rows: [["Spot price", `${fmt(s.priceAvg, 0)} COP/kWh`], ["Gen − demand", `${s.balance >= 0 ? "+" : ""}${fmt(s.balance, 0)} GWh`]] },
+    { key: "city", title: "Demand", abbr: "Demand", color: "var(--amber)", short: gwh(s.demand),
+      rows: [["Real demand", gwh(s.demand)], ["Peak day", s.peakDemand ? `${fmt(s.peakDemand.value, 1)} GWh` : "–"]] },
   ];
   for (const info of SOURCES) {
     const src = s.sources[info.key];
@@ -50,7 +54,7 @@ function worldLabels(s: MonthStats): WorldLabel[] {
 function updateWorld() {
   const s = state.stats;
   if (!state.world || !s) return;
-  const shares: Partial<Record<NodeKey, number>> = { hub: 1 };
+  const shares: Partial<Record<NodeKey, number>> = { hub: 1, grid: 0.8, city: 0.8 };
   for (const info of SOURCES) shares[info.key] = s.sources[info.key].share / 100;
   state.world.setData(shares, s.reservoir.end, worldLabels(s));
 }
@@ -62,6 +66,7 @@ async function startWorld() {
     const world = new World(host);
     world.onSelect = (key) => (key ? openCard(key) : closeCard());
     state.world = world;
+    world.setTheme(document.documentElement.dataset.theme === "light");
     updateWorld();
     if (state.selected) world.select(state.selected);
   } catch (e) {
@@ -141,9 +146,47 @@ function fillMonths(months: string[], selected: string) {
   }));
 }
 
+// ---- theme ---------------------------------------------------------------------------------
+
+type Theme = "light" | "dark";
+const THEME_KEY = "theme";
+
+/** The viewer's last choice, else the system setting. */
+function initialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // storage unavailable: fall back to the system setting
+  }
+  return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function setTheme(theme: Theme) {
+  document.documentElement.dataset.theme = theme;
+  const light = theme === "light";
+  const button = $("#theme");
+  const label = light ? "Switch to night theme" : "Switch to day theme";
+  button.replaceChildren(icon(light ? "moon" : "solar", 16));
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  state.world?.setTheme(light);
+  render(); // charts read their colors when drawn
+}
+
 // ---- chrome --------------------------------------------------------------------------------
 
 function wireChrome() {
+  setTheme(initialTheme());
+  $("#theme").addEventListener("click", () => {
+    const next: Theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // not remembered, still switched
+    }
+    setTheme(next);
+  });
   $("#month").addEventListener("change", (e) => setMonth((e.target as HTMLSelectElement).value));
   $("#zin").append(icon("plus", 16));
   $("#zout").append(icon("minus", 16));

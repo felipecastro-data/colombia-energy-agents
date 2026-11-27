@@ -1,5 +1,7 @@
 // The isometric grid world: every plant type feeds the central energy hub through glowing
-// grid lines. Objects and labels are clickable; selecting one calls `onSelect`.
+// grid lines; the hub feeds the substation, whose transmission line carries the energy to
+// the city. Objects and labels are clickable; selecting one calls `onSelect`.
+// `setTheme` switches between the night (dark) and day (light) look.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -8,10 +10,11 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { clock, floor, gridLines, motes, view } from "./fx";
+import { catenary, clock, floor, gridLines, motes, view, wires } from "./fx";
 import type { Flow } from "./fx";
 import { approach, BG } from "./kit";
-import { cogen, hub, hydro, solar, thermal, wind } from "./models";
+import { applyDay, DAY_BG, NIGHT_BG } from "./theme";
+import { city, cogen, hub, hydro, pylon, solar, substation, thermal, TOP, wind } from "./models";
 import type { Facility, NodeKey } from "./models";
 
 export type { NodeKey } from "./models";
@@ -28,9 +31,9 @@ export interface WorldLabel {
 
 const S = 18;
 const DIR = new THREE.Vector3(1, 0.95, 1).normalize();
-const HOME = new THREE.Vector3(-11, 0, -2);
+const HOME = new THREE.Vector3(-6.5, 0, -6.5);
 /** Phones have no KPI row over the scene, so they center lower. */
-const HOME_COMPACT = new THREE.Vector3(-12.5, 0, -5.5);
+const HOME_COMPACT = new THREE.Vector3(-5.5, 0, -5.5);
 const v3 = (x: number, z: number, y = 0.04) => new THREE.Vector3(x, y, z);
 
 export class World {
@@ -58,6 +61,8 @@ export class World {
   private last = performance.now();
   private observers: { disconnect(): void }[] = [];
   private dust = motes();
+  private hemi = new THREE.HemisphereLight(0xcfe3ff, 0x1a1d21, 0.75);
+  private sun = new THREE.DirectionalLight(0xffffff, 1.55);
 
   constructor(private container: HTMLElement) {
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
@@ -76,8 +81,8 @@ export class World {
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environmentIntensity = 0.35;
 
-    scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x1a1d21, 0.75));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.55);
+    scene.add(this.hemi);
+    const sun = this.sun;
     sun.position.set(-26, 46, 14);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -96,9 +101,11 @@ export class World {
     scene.add(floor());
     scene.add(this.dust.object);
     this.hydroNode = hydro(-S, -S);
-    this.facilities = [hub(), this.hydroNode, thermal(0, -S), solar(-S, 0), wind(-S, S), cogen(0, S)];
+    const sub = substation(S, 0);
+    const town = city(S, -S);
+    this.facilities = [hub(), this.hydroNode, thermal(0, -S), solar(-S, 0), wind(-S, S), cogen(0, S), sub, town];
     for (const f of this.facilities) scene.add(f.group);
-    this.buildFlows();
+    this.buildFlows(sub.tower, town.tower);
 
     // Camera, controls, post-processing.
     this.camera.position.copy(HOME).addScaledVector(DIR, 160);
@@ -149,13 +156,14 @@ export class World {
     this.loop();
   }
 
-  private buildFlows() {
+  private buildFlows(subTower: { object: THREE.Object3D; tips: THREE.Vector3[] }, cityTower: { object: THREE.Object3D; tips: THREE.Vector3[] }) {
     const routes: [NodeKey, THREE.Vector3[]][] = [
       ["hydro", [v3(-11, -13), v3(-8, -13), v3(-8, -3.5), v3(-3.9, -3.5)]],
       ["thermal", [v3(0, -12.4), v3(0, -5.25)]],
       ["solar", [v3(-12.4, 0.4), v3(-5.25, 0.4)]],
       ["wind", [v3(-12.4, 14), v3(-8, 14), v3(-8, 3.5), v3(-3.9, 3.5)]],
       ["cogen", [v3(-1.5, 13), v3(-1.5, 5.05)]],
+      ["grid", [v3(5.25, 0), v3(12.6, 0)]],
     ];
     for (const [key, pts] of routes) {
       const flow = gridLines(pts);
@@ -163,6 +171,23 @@ export class World {
       this.scene.add(flow.object);
       this.flows.set(key, [flow]);
     }
+    // Transmission line: substation tower -> middle tower -> city tower.
+    const mid = pylon(9.5, 2.0, 2.2);
+    mid.object.position.set(S + 3, TOP - 0.86, -9);
+    this.scene.add(mid.object);
+    subTower.object.updateWorldMatrix(true, false);
+    cityTower.object.updateWorldMatrix(true, false);
+    const world = (o: THREE.Object3D, p: THREE.Vector3) => p.clone().applyMatrix4(o.matrixWorld);
+    const spans = subTower.tips.map((tip, i) => {
+      const a = world(subTower.object, tip);
+      const b = mid.tips[i]!.clone().add(mid.object.position);
+      const c = world(cityTower.object, cityTower.tips[i]!);
+      return [...catenary(a, b, 0.8), ...catenary(b, c, 0.8).slice(1)];
+    });
+    const line = wires(spans, 2);
+    line.object.userData.node = "city";
+    this.scene.add(line.object);
+    this.flows.set("city", [line]);
   }
 
   // ---- public API --------------------------------------------------------------------
@@ -182,6 +207,18 @@ export class World {
   select(key: NodeKey | null) {
     this.selected = key;
     for (const [k, el] of this.labels) el.classList.toggle("on", k === key);
+  }
+
+  /** Day (light) or night (dark) look. */
+  setTheme(light: boolean) {
+    BG.copy(light ? DAY_BG : NIGHT_BG);
+    applyDay(this.scene, light);
+    this.hemi.color.set(light ? 0xffffff : 0xcfe3ff);
+    this.hemi.groundColor.set(light ? 0xc9d3e2 : 0x1a1d21);
+    this.hemi.intensity = light ? 1.5 : 0.75;
+    this.sun.intensity = light ? 1.9 : 1.55;
+    this.bloom.strength = light ? 0.12 : 0.42;
+    this.bloom.threshold = light ? 1.4 : 1.0;
   }
 
   zoom(factor: number) {
