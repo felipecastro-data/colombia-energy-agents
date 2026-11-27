@@ -152,14 +152,14 @@ button { cursor: pointer; }
 .wl-short { display: none; margin-left: auto; color: var(--teal); }
 .wl-row { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--text-2); }
 .wl-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.world.compact .wlabel { min-width: 0; padding: 4px 9px; border-radius: 999px; }
-.world.compact .wl-row { display: none; }
-.world.compact .wl-head { margin: 0; font-size: 11px; }
-.world.compact .wl-short { display: inline; }
+:is(.world.compact, .world.mini) .wlabel { min-width: 0; padding: 4px 9px; border-radius: 999px; }
+:is(.world.compact, .world.mini) .wl-row { display: none; }
+:is(.world.compact, .world.mini) .wl-head { margin: 0; font-size: 11px; }
+:is(.world.compact, .world.mini) .wl-short { display: inline; }
 .wl-abbr { display: none; }
-.world.compact .wl-title { display: none; }
-.world.compact .wl-abbr { display: inline; }
-.world.compact .wlabel { font-size: 10px; }
+:is(.world.compact, .world.mini) .wl-title { display: none; }
+:is(.world.compact, .world.mini) .wl-abbr { display: inline; }
+:is(.world.compact, .world.mini) .wlabel { font-size: 10px; }
 .world.compact .wlabel[data-node="grid"], .world.compact .wlabel[data-node="city"] { display: none; }
 
 /* ---- frosted card ---- */

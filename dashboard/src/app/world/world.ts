@@ -13,6 +13,8 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { catenary, clock, floor, gridLines, motes, view, wires } from "./fx";
 import type { Flow } from "./fx";
 import { approach, BG } from "./kit";
+import { nonOverlapping } from "./labels";
+import type { Box } from "./labels";
 import { applyDay, DAY_BG, NIGHT_BG } from "./theme";
 import { city, cogen, hub, hydro, pylon, solar, substation, thermal, TOP, wind } from "./models";
 import type { Facility, NodeKey } from "./models";
@@ -34,6 +36,8 @@ const DIR = new THREE.Vector3(1, 0.95, 1).normalize();
 const HOME = new THREE.Vector3(-6.5, 0, -6.5);
 /** Phones have no KPI row over the scene, so they center lower. */
 const HOME_COMPACT = new THREE.Vector3(-5.5, 0, -5.5);
+/** Below this camera zoom, desktop labels switch to the short one-line form. */
+const MINI_ZOOM = 0.85;
 const v3 = (x: number, z: number, y = 0.04) => new THREE.Vector3(x, y, z);
 
 export class World {
@@ -391,10 +395,18 @@ export class World {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     const p = new THREE.Vector3();
-    for (const f of this.facilities) {
+    // Zoomed out, labels shrink to the phone's one-line pills above each facility.
+    const mini = this.compact || this.camera.zoom < MINI_ZOOM;
+    this.container.classList.toggle("mini", mini && !this.compact);
+    // Selected and hovered labels win when two overlap, then the facilities in order. The
+    // central "Total" goes last: it sits among the others and repeats the Total generation tile.
+    const rank = (k: NodeKey) => (k === this.selected ? 0 : k === this.hovered ? 1 : k === "hub" ? 3 : 2);
+    const order = [...this.facilities].sort((a, b) => rank(a.key) - rank(b.key));
+    const placed: { el: HTMLElement; box: Box; off: boolean }[] = [];
+    for (const f of order) {
       const el = this.labels.get(f.key);
-      if (!el) continue;
-      p.copy(this.compact ? f.top : f.anchor).project(this.camera);
+      if (!el || el.offsetWidth === 0) continue; // missing, or hidden by CSS
+      p.copy(mini ? f.top : f.anchor).project(this.camera);
       let x = (p.x * 0.5 + 0.5) * w;
       const y = (-p.y * 0.5 + 0.5) * h;
       const off = x < -40 || x > w + 40 || y < -20 || y > h + 60;
@@ -408,10 +420,20 @@ export class World {
           x = Math.min(x, tools.offsetLeft - 6 - el.offsetWidth / 2);
         }
       }
-      el.style.visibility = off ? "hidden" : "";
-      el.dataset.side = this.compact ? "top" : f.side;
-      const shift = { top: "translate(-50%, calc(-100% - 12px))", left: "translate(calc(-100% - 18px), -50%)", right: "translate(18px, -50%)" }[el.dataset.side as Facility["side"]];
+      const side: Facility["side"] = mini ? "top" : f.side;
+      el.dataset.side = side;
+      const shift = { top: "translate(-50%, calc(-100% - 12px))", left: "translate(calc(-100% - 18px), -50%)", right: "translate(18px, -50%)" }[side];
       el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) ${shift}`;
+      // Each box is 3px shorter at top and bottom: stacked pills may touch by a few pixels
+      // (as on phones at the default view) and still read fine.
+      const bw = el.offsetWidth;
+      const bh = el.offsetHeight - 6;
+      const box = side === "top" ? { x: x - bw / 2, y: y - 15 - bh, w: bw, h: bh }
+        : side === "left" ? { x: x - 18 - bw, y: y - bh / 2, w: bw, h: bh }
+        : { x: x + 18, y: y - bh / 2, w: bw, h: bh };
+      placed.push({ el, box, off });
     }
+    const shown = nonOverlapping(placed.map((l) => (l.off ? { x: -1e6, y: -1e6, w: 0, h: 0 } : l.box)));
+    placed.forEach((l, i) => (l.el.style.visibility = l.off || !shown[i] ? "hidden" : ""));
   }
 }
