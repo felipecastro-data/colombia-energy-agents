@@ -33,4 +33,15 @@ describe("applyDay", () => {
     expect(solid.emissiveIntensity).toBe(2);
     expect(glow.blending).toBe(THREE.AdditiveBlending);
   });
+
+  it("leaves the shared background uniform to the caller", () => {
+    const bg = new THREE.Color(0xe8edf5); // already the day color when the page opens by day
+    const floor = new THREE.ShaderMaterial({ uniforms: { uBg: { value: bg } } });
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(new THREE.BufferGeometry(), floor));
+    applyDay(scene, true);
+    bg.set(0x15171a); // the caller switches to night...
+    applyDay(scene, false);
+    expect(bg.getHex()).toBe(0x15171a); // ...and applyDay must not restore the day color
+  });
 });

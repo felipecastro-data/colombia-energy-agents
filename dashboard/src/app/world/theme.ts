@@ -47,7 +47,11 @@ export function daySurface(c: THREE.Color) {
 function snapshot(m: THREE.Material): Snapshot {
   const any = m as THREE.Material & { color?: THREE.Color; emissive?: THREE.Color; emissiveIntensity?: number; uniforms?: Record<string, THREE.IUniform> };
   const uniforms: Record<string, THREE.Color> = {};
-  for (const [k, u] of Object.entries(any.uniforms ?? {})) if (u.value instanceof THREE.Color) uniforms[k] = u.value.clone();
+  for (const [k, u] of Object.entries(any.uniforms ?? {})) {
+    // uBg is the scene background itself, which World.setTheme sets. Saving it here would
+    // keep the day color as "night" when the page opens by day, and haze the night floor.
+    if (k !== "uBg" && u.value instanceof THREE.Color) uniforms[k] = u.value.clone();
+  }
   return {
     color: any.color?.clone(), emissive: any.emissive?.clone(), emissiveIntensity: any.emissiveIntensity,
     blending: m.blending, uniforms,
