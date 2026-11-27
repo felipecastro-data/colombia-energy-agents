@@ -175,16 +175,20 @@ function wireChrome() {
 
 async function load() {
   wireChrome();
-  wireAsk();
   const data = await api.getDashboard();
   state.data = data;
+  const canAsk = data.role === "owner";
+  document.body.classList.toggle("viewer", !canAsk);
+  wireAsk(canAsk);
   $("#loading").hidden = true;
   $("#app").hidden = false;
-  renderMac(data.mac);
-  renderBudget(data.budget);
-  renderQuestions(data.questions);
   renderReports(data.reports);
-  startPolling();
+  if (canAsk) {
+    renderMac(data.mac);
+    renderBudget(data.budget);
+    renderQuestions(data.questions);
+    startPolling();
+  }
 
   const { rows } = completeRows(data.daily);
   const month = defaultMonth(rows, bogotaToday());

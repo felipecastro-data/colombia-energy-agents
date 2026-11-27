@@ -1,7 +1,7 @@
 {
   "name": "colombia-energy",
   "version": "0.1.0",
-  "description": "Private Colombia energy market dashboard on Cloudflare Workers, with an Ask queue answered by the agent team on the Mac.",
+  "description": "Public, read-only Colombia energy market dashboard on Cloudflare Workers, with an Ask queue answered by the agent team on the Mac.",
   "type": "module",
   "scripts": {
     "dev": "npm run build && wrangler dev --port 8787 --test-scheduled",

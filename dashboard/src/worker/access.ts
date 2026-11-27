@@ -1,7 +1,7 @@
 /**
- * Verifies the Cloudflare Access token (Cf-Access-Jwt-Assertion header) on every request.
- * Access already blocks anyone else at the edge; this is the second lock, so a
- * misconfigured Access policy or an unprotected hostname never exposes the app.
+ * Verifies the Cloudflare Access token. Access guards the owner's paths at the edge
+ * (/login, /api/ask, /api/questions, /api/mac); this is the second lock, so a
+ * misconfigured Access policy never exposes them. The rest of the dashboard is public.
  */
 
 export interface AccessClaims {
@@ -44,6 +44,25 @@ async function signingKeys(teamDomain: string, refresh: boolean): Promise<Map<st
   }
   keyCache = { domain: teamDomain, at: Date.now(), keys: map };
   return map;
+}
+
+export type Role = "owner" | "viewer";
+
+/** The owner if the verified email matches OWNER_EMAIL (case-insensitive), else a public viewer. */
+export function roleFor(email: string | undefined, owner: string): Role {
+  const e = (email ?? "").trim().toLowerCase();
+  return e && e === owner.trim().toLowerCase() ? "owner" : "viewer";
+}
+
+/**
+ * The Access token of a request: the header Access adds on the paths it guards, else the
+ * CF_Authorization cookie it sets at sign-in, so the owner is recognised on public paths too.
+ */
+export function accessToken(req: Request): string | null {
+  const header = req.headers.get("Cf-Access-Jwt-Assertion");
+  if (header) return header;
+  const m = /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(req.headers.get("Cookie") ?? "");
+  return m?.[1] ?? null;
 }
 
 /** Checks the claims of an already signature-verified token. Pure, for tests. */

@@ -220,6 +220,8 @@ dialog .head { display: flex; justify-content: space-between; align-items: cente
 dialog .body { padding: 6px 18px 18px; overflow-y: auto; max-height: calc(86vh - 52px); }
 
 .tabbar { display: none; }
+/* Public visitors: no Ask panel, Ask tab or Mac status. */
+body.viewer .tab-ask, body.viewer .tabbar [data-tab="ask"], body.viewer #mac { display: none !important; }
 
 /* ---- narrower desktops ---- */
 @media (max-width: 1180px) {

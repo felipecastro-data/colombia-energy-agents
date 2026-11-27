@@ -51,7 +51,7 @@ Keep your own replies short: the report file is the deliverable.
 ## Web dashboard (`dashboard/`)
 
 A Cloudflare Worker (D1 + cron) at https://colombia-energy.colombia-energy.workers.dev,
-private behind Cloudflare Access; see README "Web dashboard". It keeps its own copy of
+public and read-only, with Ask, /login and the Mac API behind Cloudflare Access; see README "Web dashboard". It keeps its own copy of
 daily XM data in D1, separate from DuckDB. Questions asked there reach this project
 through `scripts/web_bridge.py poll` (launchd, every minute).
 

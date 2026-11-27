@@ -51,6 +51,8 @@ export interface ReportSummary {
 }
 
 export interface DashboardResponse extends QuestionsResponse {
+  /** A public viewer sees data and reports only: empty `questions`, no Mac status or budget. */
+  role: "owner" | "viewer";
   daily: DailyRow[];
   last_refresh: string | null;
   reports: ReportSummary[];

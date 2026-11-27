@@ -129,7 +129,10 @@ export function startPolling() {
   state.poll = window.setTimeout(() => void refreshQuestions().catch(() => {}), 60000);
 }
 
-export function wireAsk() {
+/** Wires the Ask panel; a viewer (`canAsk` false) only gets the report dialog. */
+export function wireAsk(canAsk: boolean) {
+  $("#report-close").addEventListener("click", () => $<HTMLDialogElement>("#report").close());
+  if (!canAsk) return;
   $("#mode").addEventListener("click", (e) => {
     const b = (e.target as Element).closest("button");
     if (!b) return;
@@ -140,7 +143,6 @@ export function wireAsk() {
   $("#q").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submitQuestion();
   });
-  $("#report-close").addEventListener("click", () => $<HTMLDialogElement>("#report").close());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void refreshQuestions().catch(() => {});
   });

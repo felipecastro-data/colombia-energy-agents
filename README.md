@@ -3,8 +3,8 @@
 A Claude Code multi-agent system that answers questions about **Colombia's wholesale
 energy market** using XM's free public API. Four specialized agents load the data,
 compute the numbers, write a report and re-check every figure against the database.
-Questions are asked from a private, always-on 3D dashboard on Cloudflare and answered
-by the agents on a Mac.
+Questions are asked from an always-on 3D dashboard on Cloudflare (public and read-only;
+only the owner can ask) and answered by the agents on a Mac.
 
 It runs entirely on a Claude Pro plan: no API key and no paid data.
 
@@ -498,8 +498,10 @@ You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the
 1. In [`dashboard/wrangler.jsonc`](dashboard/wrangler.jsonc), replace the author's values:
    `database_id` (from `npx wrangler d1 create colombia-energy`), `ACCESS_TEAM_DOMAIN`
    and `ACCESS_AUD`.
-2. In Cloudflare Zero Trust, create an **Access application** on the Worker's domain, with
-   a policy that allows only your email, and a **service token** for the Mac.
+2. In Cloudflare Zero Trust, create an **Access application** for the Worker's domain on
+   these paths only: `/login`, `/api/ask`, `/api/questions` and `/api/mac`. Give it a policy
+   that allows only your email, and a **service token** for the Mac (a Service Auth policy).
+   Everything else stays public and read-only.
 3. Build, migrate and deploy:
 
    ```bash
@@ -544,17 +546,22 @@ You need a Cloudflare account and Node 20.19+. The free plan's limits shaped the
 
 Run `pair` again to rotate the bearer token.
 
+**Signing in as the owner:** open `/login`. After the Access login you land on the page
+with the Ask panel. Everyone else sees the same page read-only, with no sign-in.
+
 **Local development:** create `dashboard/.dev.vars` (git-ignored) with `DEV_AUTH_BYPASS=1`,
 which skips Access on localhost only, and `OWNER_EMAIL=owner@example.com`. Run `npm run db:migrate:local` once, then `npm run dev`
 (port 8787), and trigger the cron with `curl "http://127.0.0.1:8787/__scheduled"`.
 
 ## Security and privacy
 
-- **Two layers of access.** Cloudflare Access sits in front of the whole Worker, and the
-  Worker also verifies the Access token on every request
-  ([`access.ts`](dashboard/src/worker/access.ts)). It refuses everything while
-  `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` are empty.
-- **Owner only.** The page and `/api/*` are served only to `OWNER_EMAIL`, a Worker secret.
+- **Public, read-only page.** Anyone can open the dashboard, its market data (public XM
+  figures) and the reports. The public never gets the Ask panel, your questions and
+  answers, your question budget or when your Mac is online.
+- **Two layers for the owner's paths.** Cloudflare Access guards `/login`, `/api/ask`,
+  `/api/questions` and `/api/mac`, and the Worker also verifies the Access token
+  ([`access.ts`](dashboard/src/worker/access.ts)): asking needs `OWNER_EMAIL`, a Worker
+  secret, and the Mac API needs its bearer token too.
 - **The Mac can't be told what to run.** `/api/mac` needs the Mac's bearer token, and that
   API can read queued questions and write answers, but never queue one.
 - **Credentials stay out of git.** The Worker stores only the SHA-256 of the bearer token.

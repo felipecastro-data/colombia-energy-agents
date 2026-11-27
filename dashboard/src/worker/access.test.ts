@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsValid, sameHex, sha256Hex, verifyAccess } from "./access.ts";
+import { accessToken, claimsValid, roleFor, sameHex, sha256Hex, verifyAccess } from "./access.ts";
 import { budgetError } from "./budget.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -18,6 +18,32 @@ describe("claimsValid", () => {
     expect(claimsValid({ ...good, iss: "https://evil.cloudflareaccess.com" }, TEAM, AUD, NOW)).toBe(false);
     expect(claimsValid({ ...good, exp: NOW - 1 }, TEAM, AUD, NOW)).toBe(false);
     expect(claimsValid({ ...good, nbf: NOW + 3600 }, TEAM, AUD, NOW)).toBe(false);
+  });
+});
+
+describe("roleFor", () => {
+  it("is owner only for OWNER_EMAIL, ignoring case", () => {
+    expect(roleFor("Me@Example.com", "me@example.com")).toBe("owner");
+    expect(roleFor("other@example.com", "me@example.com")).toBe("viewer");
+    expect(roleFor(undefined, "me@example.com")).toBe("viewer");
+  });
+
+  it("never makes anyone owner when OWNER_EMAIL is unset", () => {
+    expect(roleFor("", "")).toBe("viewer");
+    expect(roleFor(undefined, "")).toBe("viewer");
+  });
+});
+
+describe("accessToken", () => {
+  const req = (headers: Record<string, string>) => new Request("https://x.dev/", { headers });
+  it("prefers the Access header, then the CF_Authorization cookie", () => {
+    expect(accessToken(req({ "Cf-Access-Jwt-Assertion": "h.h.h", Cookie: "CF_Authorization=c.c.c" }))).toBe("h.h.h");
+    expect(accessToken(req({ Cookie: "a=1; CF_Authorization=c.c.c; b=2" }))).toBe("c.c.c");
+  });
+
+  it("ignores look-alike cookies and missing tokens", () => {
+    expect(accessToken(req({ Cookie: "xCF_Authorization=evil" }))).toBeNull();
+    expect(accessToken(req({}))).toBeNull();
   });
 });
 

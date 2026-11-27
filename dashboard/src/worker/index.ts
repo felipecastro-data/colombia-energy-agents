@@ -1,9 +1,11 @@
 /**
- * Worker entry: serves the dashboard and its API to the owner, the Mac bridge API to the
- * Mac, and refreshes XM data on a cron. Every request must carry a valid Cloudflare
- * Access token; without ACCESS_TEAM_DOMAIN and ACCESS_AUD configured, nothing is served.
+ * Worker entry: serves the dashboard publicly, the Ask API to the owner, the Mac bridge
+ * API to the Mac, and refreshes XM data on a cron.
  *
- *  - Owner (signed in to Access as OWNER_EMAIL): the page and /api/*.
+ *  - Anyone: the page, market data and reports (read-only), without the Ask panel,
+ *    the owner's questions or the Mac's status.
+ *  - Owner (Cloudflare Access token for OWNER_EMAIL): also /api/ask and /api/questions.
+ *    /login is Access-guarded and sends the owner back to the page once signed in.
  *  - Mac (Access service token + bearer token whose SHA-256 is MAC_TOKEN_SHA256):
  *    POST /api/mac. It can read queued questions and write answers and reports,
  *    never queue a question, so it cannot make the Mac run a prompt.
@@ -13,8 +15,8 @@ import { DAILY_COLUMNS } from "../shared/types.ts";
 import type {
   Budget, DashboardResponse, MacStatus, MonthPlants, Question, QuestionsResponse, Report, ReportSummary,
 } from "../shared/types.ts";
-import { sameHex, sha256Hex, verifyAccess } from "./access.ts";
-import type { AccessClaims } from "./access.ts";
+import { accessToken, roleFor, sameHex, sha256Hex, verifyAccess } from "./access.ts";
+import type { AccessClaims, Role } from "./access.ts";
 import { budgetError, MODE_UNITS, parseMode } from "./budget.ts";
 import { getState, refreshOnce, setState } from "./refresh.ts";
 import { bogotaDate } from "./time.ts";
@@ -22,7 +24,7 @@ import { bogotaDate } from "./time.ts";
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  /** Secret: the only email allowed to open the dashboard. */
+  /** Secret: the only email allowed to ask questions. */
   OWNER_EMAIL: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -68,7 +70,7 @@ async function authenticate(req: Request, env: Env): Promise<AccessClaims | null
   if (env.DEV_AUTH_BYPASS === "1" && (host === "localhost" || host === "127.0.0.1")) {
     return { aud: "dev", iss: "dev", exp: Infinity, email: env.OWNER_EMAIL, common_name: "dev" };
   }
-  return verifyAccess(req.headers.get("Cf-Access-Jwt-Assertion"), env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
+  return verifyAccess(accessToken(req), env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
 }
 
 /** JSON body of a same-origin POST. Requiring JSON forces a CORS preflight for cross-site requests. */
@@ -102,12 +104,16 @@ async function questions(env: Env): Promise<QuestionsResponse> {
   return { questions: results, mac: await macStatus(env), budget: await budget(env) };
 }
 
-async function dashboard(env: Env): Promise<DashboardResponse> {
+async function dashboard(env: Env, role: Role): Promise<DashboardResponse> {
   const { results } = await env.DB.prepare(`SELECT ${DAILY_COLUMNS.join(", ")} FROM daily ORDER BY date`).all();
   const reports = await env.DB.prepare("SELECT name, updated_at FROM reports ORDER BY updated_at DESC LIMIT 50")
     .all<ReportSummary>();
+  // The public never sees the owner's questions, budget or when the Mac is on.
+  const q: QuestionsResponse = role === "owner" ? await questions(env)
+    : { questions: [], mac: { paired: false, last_seen: null }, budget: { limit: 0, used: 0, cost: MODE_UNITS } };
   return {
-    ...(await questions(env)),
+    role,
+    ...q,
     daily: results as DashboardResponse["daily"],
     last_refresh: await getState(env.DB, "last_refresh"),
     reports: reports.results,
@@ -178,8 +184,11 @@ async function report(env: Env, name: string): Promise<Report> {
   return r;
 }
 
-async function ownerApi(req: Request, env: Env, path: string): Promise<Response> {
-  if (path === "/api/dashboard") return json(await dashboard(env));
+async function ownerApi(req: Request, env: Env, path: string, role: Role): Promise<Response> {
+  if (path === "/api/dashboard") return json(await dashboard(env, role));
+  if (role !== "owner" && (path === "/api/questions" || path === "/api/ask")) {
+    throw new HttpError(403, "Only the owner can ask questions.");
+  }
   if (path === "/api/questions") return json(await questions(env));
   if (path === "/api/ask") return json(await ask(req, env));
   if (path.startsWith("/api/month/")) {
@@ -261,17 +270,16 @@ async function macApi(req: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const isDev = env.DEV_AUTH_BYPASS === "1";
-    if (!isDev && (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD)) {
-      return text("Cloudflare Access is not configured for this app yet.", 503);
-    }
     const claims = await authenticate(req, env);
-    if (!claims) return text("Not signed in.", 401);
     const path = new URL(req.url).pathname;
     try {
-      if (path === "/api/mac") return await macApi(req, env);
-      if (claims.email?.toLowerCase() !== env.OWNER_EMAIL.toLowerCase()) return text("This dashboard is private.", 403);
-      if (path.startsWith("/api/")) return await ownerApi(req, env, path);
+      if (path === "/api/mac") return claims ? await macApi(req, env) : text("Not signed in.", 401);
+      const role = roleFor(claims?.email, env.OWNER_EMAIL ?? "");
+      if (path === "/login") {
+        return role === "owner" ? withHeaders(Response.redirect(new URL("/", req.url).toString(), 302))
+          : text("Only the owner can sign in here.", 403);
+      }
+      if (path.startsWith("/api/")) return await ownerApi(req, env, path, role);
       return withHeaders(await env.ASSETS.fetch(req));
     } catch (err) {
       if (err instanceof HttpError) return json({ ok: false, error: err.message }, err.status);
