@@ -115,7 +115,7 @@ export class World {
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.screenSpacePanning = true;
-    controls.minZoom = 0.75;
+    controls.minZoom = 0.45;
     controls.maxZoom = 3.5;
     controls.zoomToCursor = true;
     controls.minAzimuthAngle = Math.PI / 4 - 0.55;
@@ -346,8 +346,9 @@ export class World {
     this.bloom.resolution.set(w / 2, h / 2);
     const aspect = w / h;
     const compact = w < 640;
-    // Half the visible height in world units, so the whole world fits.
-    const half = compact ? Math.max(15, 27 / aspect) : Math.max(23, 32 / aspect);
+    // Half the visible height in world units, so the whole world fits. On phones the width
+    // decides: the city's deck reaches about 34 units right of center (wind as far left).
+    const half = compact ? Math.max(15, 36 / aspect) : Math.max(23, 32 / aspect);
     Object.assign(this.camera, { left: -half * aspect, right: half * aspect, top: half, bottom: -half });
     this.camera.updateProjectionMatrix();
     this.container.classList.toggle("compact", compact);
