@@ -806,9 +806,10 @@ def land_height(x, z):
     h += andes * (1.5 + 3.6 * np.clip(ridge(x, z, 0.055, 7.7), 0, 2.4)) * (0.65 + 0.35 * smooth(40, 10, side))
     riv = river_dist(x, z)
     w = 1.25 + 0.6 * smooth(-10, 14, z)
-    h = h * smooth(w, w + 5, riv) - 0.75 * (1 - smooth(w - 0.7, w + 0.75, riv))
     c = coast(x, z)
-    h = h * smooth(0, 7, c) - 2.4 * smooth(1.2, -9, c)
+    sea = smooth(1.2, -9, c)
+    h = h * smooth(w, w + 5, riv) * smooth(0, 7, c) - 2.4 * sea
+    h -= 0.75 * (1 - smooth(w - 0.7, w + 0.75, riv)) * (1 - sea)  # the river cuts through the beach to the sea
     return np.where(pd <= 0.6, np.minimum(h, 0.0), h)
 
 
