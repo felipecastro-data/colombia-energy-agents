@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DailyRow } from "../shared/types";
-import { availableMonths, completeRows, defaultMonth, monthStats, pctChange, prevMonth } from "./metrics";
+import { availableMonths, completeRows, dayStats, defaultMonth, monthStats, pace, pctChange, prevMonth, priceLevel } from "./metrics";
 
 const day = (date: string, p: Partial<DailyRow> = {}): DailyRow => ({
   date, price_avg: 500, price_min: 300, price_max: 900, demand_gwh: 240,
@@ -62,5 +62,28 @@ describe("monthStats", () => {
     expect(s.reservoir).toEqual({ start: 70, end: 72, endDate: "2026-10-02" });
     expect(s.inflows.pctOfMean).toBe(80);
     expect(pctChange(s.priceAvg, s.prevPriceAvg)).toBe(25);
+  });
+});
+
+describe("the day slider", () => {
+  const rows = [400, 500, 600].map((p, i) => day(`2026-10-0${i + 1}`, { price_avg: p, hydro_gwh: 100 + 50 * i }));
+
+  it("narrows the month to one day", () => {
+    const s = dayStats(monthStats(rows, "2026-10"), 1);
+    expect(s.rows).toEqual([rows[1]]);
+    expect(s.sources.hydro.gwh).toBe(150);
+  });
+  it("places a day between the month's lowest and highest", () => {
+    expect(pace([100, 150, 200], 1)).toBe(0.5);
+    expect(pace([100, null, 200], 1)).toBe(0.5);
+    expect(pace([7, 7], 0)).toBe(0.5);
+    expect(pace([], 0)).toBe(0.5);
+  });
+  it("rates a price from cheap to expensive, clamped, or not at all", () => {
+    expect(priceLevel(rows, 500)).toBe(0.5);
+    expect(priceLevel(rows, 9999)).toBe(1);
+    expect(priceLevel(rows, 1)).toBe(0);
+    expect(priceLevel(rows, null)).toBeNull();
+    expect(priceLevel(rows.slice(0, 1), 400)).toBeNull();
   });
 });

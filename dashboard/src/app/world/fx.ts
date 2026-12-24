@@ -1,8 +1,8 @@
-// Animated effects: energy flowing along grid lines and overhead wires, the grid floor,
+// Animated effects: energy flowing along grid lines and overhead wires,
 // water, steam and glows. Shader colors are linear; the OutputPass tone-maps them.
 
 import * as THREE from "three";
-import { BG, canvasTexture, M, softDot, TEAL } from "./kit";
+import { BG, canvasTexture, FADE_GLSL, M, softDot, TEAL } from "./kit";
 
 export const clock = { t: 0 };
 /** CSS pixels per world unit and the device pixel ratio, for particle sizes under the orthographic camera. */
@@ -11,16 +11,6 @@ export const view = { pxPerUnit: 10, dpr: 1 };
 const VERT_UV = /* glsl */ `
   varying vec2 vUv;
   void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
-
-const VERT_WORLD = /* glsl */ `
-  varying vec3 vW;
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    vec4 w = modelMatrix * vec4(position, 1.0);
-    vW = w.xyz;
-    gl_Position = projectionMatrix * viewMatrix * w;
-  }`;
 
 /** Straight segments with rounded corners, like the lines in a plant layout. */
 export function roundedPath(pts: THREE.Vector3[], r = 1.8): THREE.CurvePath<THREE.Vector3> {
@@ -75,13 +65,13 @@ function ribbon(path: THREE.CurvePath<THREE.Vector3>, width: number) {
  * Grid lines on the floor from `pts[0]` to its last point: a bundle of thin glowing lanes
  * over a soft glow, with energy pulses moving along each lane toward the end.
  */
-export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
+export function gridLines(pts: THREE.Vector3[], color: THREE.Color, lanes = 4): Flow {
   const path = roundedPath(pts);
   const len = path.getLength();
   const width = 1.4;
   const uniforms = {
     uTime: { value: 0 }, uLen: { value: len }, uSpeed: { value: 4 }, uLevel: { value: 0.5 },
-    uFocus: { value: 0 }, uColor: { value: TEAL.clone() }, uWidth: { value: width }, uLanes: { value: lanes },
+    uFocus: { value: 0 }, uColor: { value: color.clone() }, uWidth: { value: width }, uLanes: { value: lanes },
     uLight: { value: 0 },
   };
   const mesh = new THREE.Mesh(ribbon(path, width), new THREE.ShaderMaterial({
@@ -98,7 +88,7 @@ export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
         float k = clamp(floor(y / GAP + uLanes * 0.5), 0.0, uLanes - 1.0);
         float d = abs(y - (k - (uLanes - 1.0) * 0.5) * GAP);
         float aa = fwidth(y);
-        float core = 1.0 - smoothstep(0.014, 0.014 + 1.5 * aa, d);
+        float core = 1.0 - smoothstep(0.022, 0.022 + 1.5 * aa, d);
         float halo = exp(-d * d / 0.0012);
         float p = fract((s - uTime * uSpeed) / 3.4 + k * 0.29);
         float pulse = smoothstep(0.55, 0.92, p) * (1.0 - smoothstep(0.92, 0.985, p));
@@ -106,7 +96,7 @@ export function gridLines(pts: THREE.Vector3[], lanes = 4): Flow {
         float lit = 0.5 + 0.6 * uFocus + pulse * (1.1 + 1.8 * uLevel);
         float a = core * lit * 1.2 + halo * lit * 0.35 + bed * (0.05 + 0.1 * uFocus);
         // Night: added light on the dark floor. Day: ink over the light floor (normal blending).
-        gl_FragColor = uLight > 0.5 ? vec4(uColor, clamp(a * 0.8, 0.0, 1.0)) : vec4(uColor * a, 1.0);
+        gl_FragColor = uLight > 0.5 ? vec4(uColor, clamp(a * 1.1, 0.0, 1.0)) : vec4(uColor * a * 1.25, 1.0);
       }`,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   }));
@@ -137,7 +127,7 @@ export function catenary(a: THREE.Vector3, b: THREE.Vector3, sag = 0.9, n = 24):
 const wireMat = new THREE.LineBasicMaterial({ color: 0x9fb3bd, transparent: true, opacity: 0.75 });
 
 /** Overhead wires with glowing pulses travelling from the first to the last point. */
-export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
+export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow & { setColor(c: THREE.Color): void } {
   const group = new THREE.Group();
   const curves = spans.map((pts) => new THREE.CatmullRomCurve3(pts));
   for (const pts of spans) group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
@@ -153,8 +143,12 @@ export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
   points.frustumCulled = false;
   group.add(points);
   const tmp = new THREE.Vector3();
-  const flow: Flow = {
+  const flow = {
     object: group, level: 0.6, focus: 0,
+    /** Pulse color (the spot price's). */
+    setColor(c: THREE.Color) {
+      mat.color.copy(c);
+    },
     update() {
       const speed = 0.12 + 0.25 * flow.level;
       curves.forEach((c, i) => {
@@ -170,56 +164,58 @@ export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow {
   return flow;
 }
 
-/** The dark floor with a faint tile grid fading into the background. */
-export function floor(): THREE.Object3D {
-  const group = new THREE.Group();
-  const mat = new THREE.ShaderMaterial({
-    uniforms: { uBg: { value: BG }, uBase: { value: new THREE.Color(0x1b1e21) }, uLine: { value: new THREE.Color(0x30353b) } },
-    vertexShader: VERT_WORLD,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uBg, uBase, uLine;
-      varying vec3 vW;
+/**
+ * Water for the sea, river and reservoir. Vertex colors describe it: red is depth (0 at the
+ * shore), green nearness to the coast, blue how much of a river it is.
+ */
+export function waterMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: clockUniform, uLight: { value: 0 }, uBg: { value: BG } },
+    vertexShader: /* glsl */ `
+      attribute vec3 color;
+      varying vec2 vGround;
+      varying vec3 vWater;
       void main() {
-        vec2 p = vW.xz / 9.0 + 0.5;
-        vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
-        float line = 1.0 - min(min(g.x, g.y), 1.0);
-        vec2 q = vW.xz / 3.0 + 0.5;
-        vec2 g2 = abs(fract(q - 0.5) - 0.5) / fwidth(q);
-        float fine = 1.0 - min(min(g2.x, g2.y), 1.0);
-        float fade = 1.0 - smoothstep(26.0, 80.0, length(vW.xz));
-        vec3 col = mix(uBase, uLine, line * 0.9 + fine * 0.18);
-        gl_FragColor = vec4(mix(uBg, col, fade), 1.0);
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vGround = w.xz;
+        vWater = color;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime, uLight;
+      uniform vec3 uBg;
+      varying vec2 vGround;
+      varying vec3 vWater;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+      }
+      void main() {
+        float depth = vWater.r;
+        vec2 drift = mix(vec2(0.25, -0.18), vec2(0.0, 1.1), vWater.b) * uTime;
+        float a = noise(vGround * 1.1 - drift), b = noise(vGround * 2.7 + vec2(uTime * 0.3, 5.0) - drift * 1.6);
+        float wave = a * 0.6 + b * 0.4;
+        vec3 shallow = mix(vec3(0.018, 0.085, 0.12), vec3(0.11, 0.46, 0.5), uLight);
+        vec3 deep = mix(vec3(0.005, 0.026, 0.055), vec3(0.018, 0.16, 0.3), uLight);
+        vec3 col = mix(shallow, deep, smoothstep(0.02, 0.55, depth)) * (0.8 + 0.4 * wave);
+        float glint = smoothstep(0.72, 0.86, wave);
+        col += mix(vec3(0.1, 0.2, 0.32), vec3(0.4, 0.45, 0.42), uLight) * glint * 0.6;
+        // Foam: a line at the shore and swells rolling in from the sea.
+        float swell = smoothstep(0.86, 1.0, sin(depth * 34.0 + uTime * 0.9 + a * 2.5)) * smoothstep(0.42, 0.06, depth) * (1.0 - vWater.b);
+        float shore = smoothstep(0.07 + 0.03 * b, 0.02, depth) * 0.8;
+        col = mix(col, mix(vec3(0.2, 0.28, 0.36), vec3(0.9, 0.96, 0.96), uLight), clamp(shore + swell * (0.35 + 0.5 * b), 0.0, 0.85));
+        gl_FragColor = vec4(mix(col, uBg, ${FADE_GLSL}), 1.0);
       }`,
   });
-  const plane = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mat);
-  plane.rotation.x = -Math.PI / 2;
-  group.add(plane);
-  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), new THREE.ShadowMaterial({ opacity: 0.45 }));
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.01;
-  shadow.receiveShadow = true;
-  group.add(shadow);
-  return group;
 }
 
-/** Animated water surface. */
-export function waterMaterial(deep = new THREE.Color(0.006, 0.05, 0.075), shallow = new THREE.Color(0.02, 0.2, 0.24)) {
-  return new THREE.ShaderMaterial({
-    uniforms: { uTime: clockUniform, uDeep: { value: deep }, uShallow: { value: shallow } },
-    vertexShader: VERT_WORLD,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uDeep, uShallow;
-      varying vec3 vW;
-      void main() {
-        float w = sin(vW.x * 1.3 + uTime * 1.1) * 0.5 + sin(vW.z * 1.7 - uTime * 0.8) * 0.5
-                + sin((vW.x + vW.z) * 0.7 + uTime * 0.5);
-        float glint = smoothstep(1.15, 1.7, w);
-        vec3 col = mix(uDeep, uShallow, 0.5 + 0.22 * w) + vec3(0.25, 0.9, 0.85) * glint * 0.35;
-        gl_FragColor = vec4(col, 0.94);
-      }`,
-    transparent: true,
-  });
+/** Marks a plain plane as water of one depth, still or (`river` = 1) flowing to +z (see waterMaterial). */
+export function plainWater(geo: THREE.BufferGeometry, depth: number, river = 0) {
+  const n = geo.attributes.position!.count;
+  geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3).map((_, i) => [depth, 0, river][i % 3]!), 3));
+  return geo;
 }
 
 const clockUniform = { get value() { return clock.t; } };
@@ -227,16 +223,16 @@ const clockUniform = { get value() { return clock.t; } };
 /** Falling or flowing water: streaks scrolling along the plane's v axis. */
 export function streamMaterial(speed = 1.6, opacity = 0.85) {
   return new THREE.ShaderMaterial({
-    uniforms: { uTime: clockUniform, uSpeed: { value: speed }, uOpacity: { value: opacity } },
+    uniforms: { uTime: clockUniform, uSpeed: { value: speed }, uOpacity: { value: opacity }, uLight: { value: 0 } },
     vertexShader: VERT_UV,
     fragmentShader: /* glsl */ `
-      uniform float uTime, uSpeed, uOpacity;
+      uniform float uTime, uSpeed, uOpacity, uLight;
       varying vec2 vUv;
       void main() {
         float streak = 0.5 + 0.5 * sin(vUv.x * 70.0 + sin(vUv.x * 13.0) * 3.0);
         float s = fract(vUv.y * 2.5 - uTime * uSpeed + streak * 0.35);
         float foam = smoothstep(0.55, 1.0, s) * streak;
-        vec3 col = mix(vec3(0.04, 0.32, 0.4), vec3(0.75, 0.95, 1.0), foam);
+        vec3 col = mix(vec3(0.12, 0.45, 0.52), vec3(0.95, 1.0, 1.0), foam) * mix(0.34, 1.0, uLight);
         gl_FragColor = vec4(col, uOpacity * (0.6 + 0.4 * foam));
       }`,
     transparent: true, depthWrite: false, side: THREE.DoubleSide,
@@ -259,7 +255,7 @@ export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size
   geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
   const uniforms = {
     uTime: clockUniform, uRate: { value: 0.12 }, uScale: { value: 10 }, uHeight: { value: height },
-    uSize: { value: size }, uColor: { value: color }, uDensity: { value: 1 },
+    uSize: { value: size }, uColor: { value: color }, uDensity: { value: 1 }, uLight: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms,
@@ -279,12 +275,12 @@ export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
-      uniform float uDensity;
+      uniform float uDensity, uLight;
       varying float vAlpha;
       void main() {
         float d = length(gl_PointCoord - 0.5);
         float a = (1.0 - smoothstep(0.0, 0.5, d)) * vAlpha * 0.32 * uDensity;
-        gl_FragColor = vec4(uColor, a);
+        gl_FragColor = vec4(uColor * mix(vec3(0.3, 0.34, 0.42), vec3(1.25), uLight), a);
       }`,
     transparent: true, depthWrite: false,
   });
@@ -321,25 +317,9 @@ export function underGlow(w: number, d: number) {
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w * 1.65, d * 1.65), mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 0.03;
+  mesh.position.y = 0.09;
   mesh.renderOrder = 1;
   return mesh;
-}
-
-/** Faint emissive grid for a platform's top. */
-export function gridTexture(cells = 8) {
-  const tex = canvasTexture(256, 256, (ctx) => {
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 2;
-    for (let i = 0; i <= cells; i++) {
-      const v = 1 + (i * 254) / cells;
-      ctx.beginPath(); ctx.moveTo(v, 0); ctx.lineTo(v, 256); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(256, v); ctx.stroke();
-    }
-  });
-  return tex;
 }
 
 /** Blinking aviation light. */

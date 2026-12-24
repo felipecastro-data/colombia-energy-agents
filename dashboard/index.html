@@ -43,8 +43,17 @@
           <button class="iconbtn" id="zout" aria-label="Zoom out"></button>
           <button class="iconbtn" id="zreset" aria-label="Reset view"></button>
         </div>
+        <div class="timeline" id="timeline" role="group" aria-label="Day by day" hidden>
+          <button class="iconbtn" id="tl-play" type="button"></button>
+          <input type="range" id="tl-range" min="0" max="0" step="1" value="0" aria-label="Day of the month">
+          <div class="tl-read">
+            <b id="tl-date"></b>
+            <span id="tl-facts"></span>
+          </div>
+          <button class="btn" id="tl-month" type="button">Month</button>
+        </div>
         <div class="strip" id="strip"></div>
-        <div class="world-msg" id="world-msg" hidden></div>
+        <div class="world-msg" id="world-msg" role="status">Loading the 3D view…</div>
         <aside class="fcard" id="card" hidden aria-live="polite"></aside>
       </section>
 

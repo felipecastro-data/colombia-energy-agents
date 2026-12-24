@@ -1,7 +1,7 @@
 // The isometric grid world: every plant type feeds the central energy hub through glowing
 // grid lines; the hub feeds the substation, whose transmission line carries the energy to
 // the city. Objects and labels are clickable; selecting one calls `onSelect`.
-// `setTheme` switches between the night (dark) and day (light) look.
+// Selecting also flies the camera there. `setTheme` switches between night and day light.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -10,14 +10,16 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { catenary, clock, floor, gridLines, motes, view, wires } from "./fx";
+import { catenary, clock, gridLines, motes, view, wires } from "./fx";
 import type { Flow } from "./fx";
-import { approach, BG } from "./kit";
+import { approach, BG, SURFACE, TEAL } from "./kit";
 import { nonOverlapping } from "./labels";
 import type { Box } from "./labels";
+import { buildFacilities, loadModels, pylonTips, TOWERS } from "./models";
+import type { City, Facility, Hydro, Models, NodeKey } from "./models";
+import { QualityMeter } from "./quality";
+import type { Tier } from "./quality";
 import { applyDay, DAY_BG, NIGHT_BG } from "./theme";
-import { city, cogen, hub, hydro, pylon, solar, substation, thermal, TOP, wind } from "./models";
-import type { Facility, NodeKey } from "./models";
 
 export type { NodeKey } from "./models";
 
@@ -31,13 +33,21 @@ export interface WorldLabel {
   short: string;
 }
 
-const S = 18;
 const DIR = new THREE.Vector3(1, 0.95, 1).normalize();
 const HOME = new THREE.Vector3(-6.5, 0, -6.5);
 /** Phones have no KPI row over the scene, so they center lower. */
 const HOME_COMPACT = new THREE.Vector3(-5.5, 0, -5.5);
 /** Below this camera zoom, desktop labels switch to the short one-line form. */
 const MINI_ZOOM = 0.85;
+/** Zoom when the camera visits a facility, relative to the home view. */
+const VISIT_ZOOM = 1.75;
+/** Flow colors: each source keeps the color it has in the page's panels. */
+const FLOW_COLORS: Partial<Record<NodeKey, THREE.Color>> = {
+  hydro: new THREE.Color(0x3aa0ff), thermal: new THREE.Color(0xff7a59), solar: new THREE.Color(0xf6c445),
+  wind: new THREE.Color(0xb48cff), cogen: new THREE.Color(0x7ee07e),
+};
+/** Spot price scale: cheap, middling, expensive (night, day). */
+const PRICE_COLORS = [[0x19d4b4, 0x12a37c], [0xffb52e, 0xf09a00], [0xff3d2e, 0xe0301e]] as const;
 const v3 = (x: number, z: number, y = 0.04) => new THREE.Vector3(x, y, z);
 
 export class World {
@@ -51,7 +61,10 @@ export class World {
   private controls: OrbitControls;
   private facilities: Facility[] = [];
   private flows = new Map<NodeKey, Flow[]>();
-  private hydroNode: ReturnType<typeof hydro>;
+  private hydroNode: Hydro;
+  private cityNode: City;
+  private line!: ReturnType<typeof wires>;
+  private pickable: THREE.Object3D[] = [];
   private labels = new Map<NodeKey, HTMLButtonElement>();
   private labelLayer: HTMLDivElement;
   private selected: NodeKey | null = null;
@@ -67,14 +80,28 @@ export class World {
   private dust = motes();
   private hemi = new THREE.HemisphereLight(0xcfe3ff, 0x1a1d21, 0.75);
   private sun = new THREE.DirectionalLight(0xffffff, 1.55);
+  private rim = new THREE.DirectionalLight(0xffa066, 0.5);
+  private light = false;
+  private price: number | null = null;
+  private quality: QualityMeter;
+  /** Camera flight in progress: from/to target and zoom, progress 0..1. */
+  private flight: { from: THREE.Vector3; to: THREE.Vector3; z0: number; z1: number; t: number } | null = null;
+  /** The view to return to when the card closes. */
+  private before: { target: THREE.Vector3; zoom: number } | null = null;
 
-  constructor(private container: HTMLElement) {
+  /** Loads the models (a lighter set on phones), then builds the world. */
+  static async create(container: HTMLElement, light: boolean) {
+    const phone = container.clientWidth < 640 || matchMedia("(pointer: coarse)").matches;
+    return new World(container, await loadModels(phone), phone ? 1 : 0, light);
+  }
+
+  private constructor(private container: HTMLElement, models: Models, tier: Tier, light: boolean) {
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false; // only still parts cast shadows: drawn once per theme
     renderer.domElement.className = "world-canvas";
     container.prepend(renderer.domElement);
     this.renderer = renderer;
@@ -87,29 +114,29 @@ export class World {
 
     scene.add(this.hemi);
     const sun = this.sun;
-    sun.position.set(-26, 46, 14);
+    sun.position.set(-34, 40, 20);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.setScalar(tier === 0 ? 4096 : 2048);
     sun.shadow.camera.left = -46;
     sun.shadow.camera.right = 46;
     sun.shadow.camera.top = 46;
     sun.shadow.camera.bottom = -46;
-    sun.shadow.camera.far = 140;
+    sun.shadow.camera.far = 160;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.03;
     scene.add(sun);
-    const rim = new THREE.DirectionalLight(0x7fe9da, 0.35);
-    rim.position.set(30, 18, -30);
-    scene.add(rim);
+    this.rim.position.set(20, 14, -40);
+    scene.add(this.rim);
 
-    scene.add(floor());
+    scene.add(models.take("land"), ...models.trees);
     scene.add(this.dust.object);
-    this.hydroNode = hydro(-S, -S);
-    const sub = substation(S, 0);
-    const town = city(S, -S);
-    this.facilities = [hub(), this.hydroNode, thermal(0, -S), solar(-S, 0), wind(-S, S), cogen(0, S), sub, town];
-    for (const f of this.facilities) scene.add(f.group);
-    this.buildFlows(sub.tower, town.tower);
+    const { all, hydro, city } = buildFacilities(models);
+    this.facilities = all;
+    this.hydroNode = hydro;
+    this.cityNode = city;
+    for (const f of all) scene.add(f.group);
+    this.buildFlows();
+    this.pickable = [...all.map((f) => f.group), ...[...this.flows.values()].flat().map((f) => f.object)];
 
     // Camera, controls, post-processing.
     this.camera.position.copy(HOME).addScaledVector(DIR, 160);
@@ -130,13 +157,14 @@ export class World {
     controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     controls.addEventListener("change", () => {
       const t = controls.target;
-      const clamped = new THREE.Vector3(THREE.MathUtils.clamp(t.x, -30, 24), 0, THREE.MathUtils.clamp(t.z, -30, 24));
+      const clamped = new THREE.Vector3(THREE.MathUtils.clamp(t.x, -34, 34), 0, THREE.MathUtils.clamp(t.z, -34, 34));
       if (!clamped.equals(new THREE.Vector3(t.x, 0, t.z))) {
         const d = clamped.sub(new THREE.Vector3(t.x, 0, t.z));
         t.add(d);
         this.camera.position.add(d);
       }
     });
+    controls.addEventListener("start", () => { this.flight = null; }); // the viewer takes over
     this.controls = controls;
 
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
@@ -150,8 +178,12 @@ export class World {
     this.labelLayer.className = "world-labels";
     container.append(this.labelLayer);
 
+    this.quality = new QualityMeter(tier);
+    this.applyQuality();
     this.wireEvents();
     this.resize();
+    this.reset();
+    this.setTheme(light);
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(container);
     const io = new IntersectionObserver(([e]) => { this.visible = !!e?.isIntersecting; });
@@ -160,7 +192,7 @@ export class World {
     this.loop();
   }
 
-  private buildFlows(subTower: { object: THREE.Object3D; tips: THREE.Vector3[] }, cityTower: { object: THREE.Object3D; tips: THREE.Vector3[] }) {
+  private buildFlows() {
     const routes: [NodeKey, THREE.Vector3[]][] = [
       ["hydro", [v3(-11, -13), v3(-8, -13), v3(-8, -3.5), v3(-3.9, -3.5)]],
       ["thermal", [v3(0, -12.4), v3(0, -5.25)]],
@@ -170,67 +202,89 @@ export class World {
       ["grid", [v3(5.25, 0), v3(12.6, 0)]],
     ];
     for (const [key, pts] of routes) {
-      const flow = gridLines(pts);
+      const flow = gridLines(pts.map((p) => p.setY(0.06)), FLOW_COLORS[key] ?? TEAL);
       flow.object.userData.node = key;
       this.scene.add(flow.object);
       this.flows.set(key, [flow]);
     }
     // Transmission line: substation tower -> middle tower -> city tower.
-    const mid = pylon(9.5, 2.0, 2.2);
-    mid.object.position.set(S + 3, TOP - 0.86, -9);
-    this.scene.add(mid.object);
-    subTower.object.updateWorldMatrix(true, false);
-    cityTower.object.updateWorldMatrix(true, false);
-    const world = (o: THREE.Object3D, p: THREE.Vector3) => p.clone().applyMatrix4(o.matrixWorld);
-    const spans = subTower.tips.map((tip, i) => {
-      const a = world(subTower.object, tip);
-      const b = mid.tips[i]!.clone().add(mid.object.position);
-      const c = world(cityTower.object, cityTower.tips[i]!);
-      return [...catenary(a, b, 0.8), ...catenary(b, c, 0.8).slice(1)];
-    });
-    const line = wires(spans, 2);
-    line.object.userData.node = "city";
-    this.scene.add(line.object);
-    this.flows.set("city", [line]);
+    const [a, b, c] = TOWERS.map((t) => pylonTips(t));
+    this.line = wires(a!.map((tip, i) => [...catenary(tip, b![i]!, 0.6), ...catenary(b![i]!, c![i]!, 0.6).slice(1)]), 2);
+    this.line.object.userData.node = "city";
+    this.scene.add(this.line.object);
+    this.flows.set("city", [this.line]);
   }
 
   // ---- public API --------------------------------------------------------------------
 
-  /** Output shares (0..1) per node, the reservoir level and the label contents. */
-  setData(shares: Partial<Record<NodeKey, number>>, reservoirPct: number | null, labels: WorldLabel[]) {
+  /**
+   * Output shares (0..1) per node, the reservoir level, where the spot price sits between
+   * cheap (0) and expensive (1), and the label contents. With a day selected, `pace` says how
+   * each source did that day against its month (0 = lowest, 1 = highest).
+   */
+  setData(shares: Partial<Record<NodeKey, number>>, reservoirPct: number | null, price: number | null, labels: WorldLabel[], pace: Partial<Record<NodeKey, number>> = {}) {
     for (const f of this.facilities) {
       const share = shares[f.key];
       // Square root so small sources still visibly move.
       f.level = share === undefined ? 0.6 : Math.min(1, Math.sqrt(Math.max(0, share)) * 1.1);
+      const p = pace[f.key];
+      if (p !== undefined) f.level *= 0.35 + 0.9 * p;
       for (const flow of this.flows.get(f.key) ?? []) flow.level = f.level;
     }
     this.hydroNode.setReservoir(reservoirPct);
+    this.price = price;
+    this.applyPrice();
     this.renderLabels(labels);
   }
 
   select(key: NodeKey | null) {
+    if (key !== this.selected) this.visit(key);
     this.selected = key;
     for (const [k, el] of this.labels) el.classList.toggle("on", k === key);
   }
 
-  /** Day (light) or night (dark) look. */
+  /** Day (light) or night (dark) look: the same world under different light. */
   setTheme(light: boolean) {
+    this.light = light;
     BG.copy(light ? DAY_BG : NIGHT_BG);
     applyDay(this.scene, light);
-    this.hemi.color.set(light ? 0xffffff : 0xcfe3ff);
-    this.hemi.groundColor.set(light ? 0xc9d3e2 : 0x1a1d21);
-    this.hemi.intensity = light ? 1.5 : 0.75;
-    this.sun.intensity = light ? 1.9 : 1.55;
-    this.bloom.strength = light ? 0.12 : 0.42;
-    this.bloom.threshold = light ? 1.4 : 1.0;
+    this.hemi.color.set(light ? 0xd6e8ff : 0x7f9fe0);
+    this.hemi.groundColor.set(light ? 0xb3a98a : 0x1c2536);
+    this.hemi.intensity = light ? 1.5 : 0.7;
+    this.sun.color.set(light ? 0xfff0d6 : 0x9fbcff);
+    this.sun.intensity = light ? 2.9 : 1.1;
+    this.rim.intensity = light ? 0.25 : 0.7;
+    this.scene.environmentIntensity = light ? 0.4 : 0.16;
+    SURFACE.window.emissiveIntensity = light ? 0 : 1.5;
+    SURFACE.lamp.emissiveIntensity = light ? 0 : 2.6;
+    SURFACE.glow.emissive.set(light ? 0x2f63e8 : 0x19d4b4);
+    SURFACE.glow.emissiveIntensity = light ? 0.8 : 1.15;
+    SURFACE.price.emissiveIntensity = light ? 0.9 : 1.6;
+    this.bloom.strength = light ? 0.08 : 0.38;
+    this.bloom.threshold = light ? 1.4 : 0.95;
+    this.applyPrice();
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** Tints the city's surroundings and its transmission line by spot price. */
+  private applyPrice() {
+    const p = THREE.MathUtils.clamp(this.price ?? 0, 0, 1) * 2;
+    const i = Math.min(1, Math.floor(p));
+    const at = (k: number) => new THREE.Color(PRICE_COLORS[k]![this.light ? 1 : 0]);
+    const c = at(i).lerpHSL(at(i + 1), p - i);
+    if (!this.light) c.offsetHSL(0, -0.2, 0).multiplyScalar(0.75); // bloom adds the rest
+    this.cityNode.setPriceColor(c);
+    this.line.setColor(c.clone().multiplyScalar(this.light ? 1 : 2));
   }
 
   zoom(factor: number) {
+    this.flight = null;
     this.camera.zoom = THREE.MathUtils.clamp(this.camera.zoom * factor, this.controls.minZoom, this.controls.maxZoom);
     this.camera.updateProjectionMatrix();
   }
 
   reset() {
+    this.flight = this.before = null;
     const home = this.compact ? HOME_COMPACT : HOME;
     this.controls.target.copy(home);
     this.camera.position.copy(home).addScaledVector(DIR, 160);
@@ -248,6 +302,52 @@ export class World {
 
   // ---- internals ---------------------------------------------------------------------
 
+  /** Flies to a facility, or back to where the viewer was when `key` is null. */
+  private visit(key: NodeKey | null) {
+    const c = this.controls.target;
+    let to: THREE.Vector3;
+    let zoom: number;
+    if (key) {
+      this.before ??= { target: c.clone(), zoom: this.camera.zoom };
+      zoom = Math.max(VISIT_ZOOM, this.before.zoom);
+      const group = this.facilities.find((f) => f.key === key)!.group;
+      // Aim behind the plot so the building, not its base, is centered; on desktops also
+      // to the right, since the card covers that side.
+      const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
+      const back = new THREE.Vector3(right.z, 0, -right.x);
+      const card = this.compact ? 0 : Math.min(420, this.container.clientWidth * 0.45);
+      const unitsPerPx = (this.camera.top - this.camera.bottom) / this.container.clientHeight / zoom;
+      to = group.position.clone().addScaledVector(back, 4).addScaledVector(right, (card / 2) * unitsPerPx);
+    } else {
+      if (!this.before) return;
+      to = this.before.target;
+      zoom = this.before.zoom;
+      this.before = null;
+    }
+    this.flight = { from: c.clone(), to, z0: this.camera.zoom, z1: zoom, t: matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0 };
+  }
+
+  private fly(dt: number) {
+    const f = this.flight;
+    if (!f) return;
+    f.t = Math.min(1, f.t + dt / 0.9);
+    const k = f.t < 0.5 ? 4 * f.t ** 3 : 1 - (-2 * f.t + 2) ** 3 / 2;
+    const step = f.from.clone().lerp(f.to, k).sub(this.controls.target);
+    this.controls.target.add(step);
+    this.camera.position.add(step);
+    this.camera.zoom = f.z0 * (f.z1 / f.z0) ** k;
+    this.camera.updateProjectionMatrix();
+    if (f.t === 1) this.flight = null;
+  }
+
+  private applyQuality() {
+    const { tier } = this.quality;
+    const r = this.renderer;
+    r.setPixelRatio(Math.min(window.devicePixelRatio, this.compact ? (tier === 2 ? 1.25 : 1.75) : tier === 0 ? 1.5 : 1.25));
+    this.composer.setPixelRatio(r.getPixelRatio());
+    this.bloom.enabled = tier < 2;
+  }
+
   private renderLabels(labels: WorldLabel[]) {
     for (const l of labels) {
       let el = this.labels.get(l.key);
@@ -256,6 +356,7 @@ export class World {
         el.type = "button";
         el.className = "wlabel";
         el.dataset.node = l.key;
+        el.style.visibility = "hidden"; // until placeLabels positions it
         el.addEventListener("click", (e) => {
           e.stopPropagation();
           this.pick(l.key);
@@ -334,7 +435,7 @@ export class World {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     this.raycaster.params.Points = { threshold: 0 };
     this.raycaster.params.Line = { threshold: 0.05 };
-    for (const h of this.raycaster.intersectObjects(this.scene.children, true)) {
+    for (const h of this.raycaster.intersectObjects(this.pickable, true)) {
       let o: THREE.Object3D | null = h.object;
       while (o && !o.userData.node) o = o.parent;
       if (o) return o.userData.node as NodeKey;
@@ -351,8 +452,8 @@ export class World {
     const aspect = w / h;
     const compact = w < 640;
     // Half the visible height in world units, so the whole world fits. On phones the width
-    // decides: the city's deck reaches about 34 units right of center (wind as far left).
-    const half = compact ? Math.max(15, 36 / aspect) : Math.max(23, 32 / aspect);
+    // decides: the city's plot reaches about 34 units right of center (wind as far left).
+    const half = compact ? Math.max(15, 35 / aspect) : Math.max(24, 36 / aspect);
     Object.assign(this.camera, { left: -half * aspect, right: half * aspect, top: half, bottom: -half });
     this.camera.updateProjectionMatrix();
     this.container.classList.toggle("compact", compact);
@@ -366,10 +467,16 @@ export class World {
   private loop = () => {
     this.frame = requestAnimationFrame(this.loop);
     const now = performance.now();
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const elapsed = now - this.last;
+    const dt = Math.min(0.05, elapsed / 1000);
     this.last = now;
     if (!this.visible || document.hidden) return;
+    if (this.quality.frame(elapsed) !== null) {
+      this.applyQuality();
+      this.resize();
+    }
     clock.t += dt;
+    this.fly(Math.min(0.1, elapsed / 1000));
     this.controls.update();
     if (this.pointerDirty) {
       this.pointerDirty = false;
@@ -407,20 +514,23 @@ export class World {
       const el = this.labels.get(f.key);
       if (!el || el.offsetWidth === 0) continue; // missing, or hidden by CSS
       p.copy(mini ? f.top : f.anchor).project(this.camera);
+      const side: Facility["side"] = mini ? "top" : f.side;
       let x = (p.x * 0.5 + 0.5) * w;
       const y = (-p.y * 0.5 + 0.5) * h;
       const off = x < -40 || x > w + 40 || y < -20 || y > h + 60;
+      if (!off) {
+        // Keep labels inside the frame.
+        const lw = el.offsetWidth;
+        const [before, after] = { top: [lw / 2 + 6, lw / 2 + 6], left: [lw + 24, 0], right: [0, lw + 24] }[side] as [number, number];
+        x = Math.min(Math.max(x, before), w - after);
+      }
       if (this.compact) {
-        // Keep phone labels inside the frame.
-        const half = el.offsetWidth / 2 + 6;
-        x = Math.min(Math.max(x, half), w - half);
         // ...and out from under the zoom buttons in the top-right corner.
         const tools = this.container.querySelector<HTMLElement>(".world-tools");
         if (tools && y - 12 - el.offsetHeight < tools.offsetTop + tools.offsetHeight + 4) {
           x = Math.min(x, tools.offsetLeft - 6 - el.offsetWidth / 2);
         }
       }
-      const side: Facility["side"] = mini ? "top" : f.side;
       el.dataset.side = side;
       const shift = { top: "translate(-50%, calc(-100% - 12px))", left: "translate(calc(-100% - 18px), -50%)", right: "translate(18px, -50%)" }[side];
       el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) ${shift}`;

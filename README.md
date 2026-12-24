@@ -8,7 +8,7 @@ only the owner can ask) and answered by the agents on a Mac.
 
 It runs entirely on a Claude Pro plan: no API key and no paid data.
 
-![The dashboard's 3D grid world, showing October 2026 month to date](docs/images/world.jpg)
+![The dashboard's 3D world, showing October 2026 month to date](docs/images/world.jpg)
 
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-multi--agent-D97757)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
@@ -323,11 +323,17 @@ home screen.
 > Oct 27, Mac bridge not connected). That is why the October average here reads 618 rather
 > than the full-month 603.3 above, and why the header says "Mac offline".
 
-- **3D grid world (Three.js):** month-to-date figures for the chosen month. Each plant type
-  (hydro, thermal, solar, wind, cogeneration) feeds a central energy hub through glowing
-  grid lines; the hub feeds a substation whose transmission line reaches the city (demand).
-  Click a facility for a card with its figures: hydro adds reservoir level and
-  inflows, and every type lists its top 10 plants, counting only complete days.
+- **3D world (Three.js):** month-to-date figures for the chosen month, on a small Colombian
+  landscape (Andes, river, coast) modeled in Blender. Each plant type (hydro, thermal,
+  solar, wind, cogeneration) feeds a central energy hub through lines in its own color; the
+  hub feeds a substation whose transmission line reaches the city (demand).
+  Click a facility to fly to it and open a card with its figures: hydro adds reservoir level
+  and inflows, and every type lists its top 10 plants, counting only complete days.
+- **Day slider:** drag it, or press play, to see the world's labels and motion for each day
+  of the month. The reservoir follows its level, and the glow around the city runs from
+  green (cheap) to red (expensive) with the spot price. The other panels stay on the month.
+- **Automatic quality:** phones get a lighter model, and the picture steps down in
+  resolution, then loses its glow effect, if a device can't keep up.
 - **Day and night themes:** the sun/moon button in the header switches the whole page,
   3D world included, between a light and a dark look. It starts from the system setting
   and remembers the viewer's choice.
@@ -374,7 +380,7 @@ home screen.
 | **Pipeline** | Python 3.10+, with DuckDB as the only dependency |
 | **Scheduling** | macOS launchd, Cloudflare Cron Triggers |
 | **Backend** | Cloudflare Workers, TypeScript |
-| **Frontend** | Vite, Three.js 0.186, Chart.js 4.5, marked + DOMPurify, no UI framework |
+| **Frontend** | Vite, Three.js 0.186, Blender 5.3 (models), Chart.js 4.5, marked + DOMPurify, no UI framework |
 | **Security** | Cloudflare Access, JWT verification in the Worker, SHA-256 hashed bearer token |
 | **Testing** | Vitest (30 tests) |
 
@@ -409,6 +415,8 @@ dashboard/
   src/worker/                Worker: API, Access checks, cron refresh, budget
   src/app/                   page: 3D world, panels, charts, Ask
   src/shared/                types shared by both
+  blender/                   scripts that build the 3D models
+  public/models/             the built models (full and phone)
   migrations/                D1 schema
   wrangler.jsonc             Worker configuration
 docs/images/                 README screenshots
@@ -557,6 +565,17 @@ with the Ask panel. Everyone else sees the same page read-only, with no sign-in.
 which skips Access on localhost only, and `OWNER_EMAIL=owner@example.com`. Run `npm run db:migrate:local` once, then `npm run dev`
 (port 8787), and trigger the cron with `curl "http://127.0.0.1:8787/__scheduled"`.
 
+**Changing the 3D models:** edit `dashboard/blender/build_world.py`, then rebuild both files
+(needs Blender; about a minute). The site itself doesn't need Blender.
+
+```bash
+cd dashboard && blender -b --factory-startup -P blender/build_world.py -- full
+```
+
+```bash
+cd dashboard && blender -b --factory-startup -P blender/build_world.py -- lite
+```
+
 ## Security and privacy
 
 - **Public, read-only page.** Anyone can open the dashboard, its market data (public XM
@@ -587,7 +606,7 @@ resources but don't grant access to them.
   stop at Oct 31.
 - **Little usage data.** Only one question has run through the full dashboard bridge so
   far, so there is no meaningful average for duration or usage.
-- **Python scripts have no unit tests.** The 30 tests cover the dashboard's TypeScript.
+- **Python scripts have no unit tests.** The 44 tests cover the dashboard's TypeScript.
 - **The Ask queue needs the Mac.** Questions wait while it is off or asleep, and the bridge
   is macOS-only.
 - **Not financial or trading advice.** This is an independent project, not affiliated with

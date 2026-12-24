@@ -1,37 +1,85 @@
-// Shared materials, textures and geometry helpers for the 3D world. Static parts of each
-// facility are merged into one mesh per material (Kit) to keep draw calls low on phones.
+// Shared materials, textures and geometry helpers for the 3D world. The static models come
+// from Blender (blender/build_world.py); Kit merges the few parts built here.
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
 export const TEAL = new THREE.Color(0x19d4b4);
 export const BG = new THREE.Color(0x15171a);
 
+/** Where the land fades into the background: center (x, z), start and end radius. */
+export const FADE = { x: -7, z: -7, from: 44, to: 64 };
+export const FADE_GLSL = /* glsl */ `smoothstep(${FADE.from.toFixed(1)}, ${FADE.to.toFixed(1)}, distance(vGround, vec2(${FADE.x.toFixed(1)}, ${FADE.z.toFixed(1)})))`;
+
+/**
+ * A lit material for the Blender models: vertex colors carry the surface color with its
+ * baked shading, and distant ground fades into the background. With `lit`, the vertex
+ * color is the color of the light instead (windows, lamps).
+ */
+function surface(params: THREE.MeshStandardMaterialParameters, opts: { lit?: boolean; grain?: boolean } = {}) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, ...params });
+  m.userData.surface = true; // World.setTheme sets these, not applyDay
+  m.customProgramCacheKey = () => `surface-${opts.lit}-${opts.grain}`;
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uBg = { value: BG };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vGround;")
+      .replace("#include <project_vertex>", /* glsl */ `#include <project_vertex>
+        vec4 ground = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          ground = instanceMatrix * ground;
+        #endif
+        vGround = (modelMatrix * ground).xz;`);
+    let frag = shader.fragmentShader
+      .replace("#include <common>", /* glsl */ `#include <common>
+        uniform vec3 uBg;
+        varying vec2 vGround;
+        float grainHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+        float grain(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(grainHash(i), grainHash(i + vec2(1, 0)), f.x), mix(grainHash(i + vec2(0, 1)), grainHash(i + vec2(1, 1)), f.x), f.y);
+        }`)
+      .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uBg, ${FADE_GLSL});`);
+    if (opts.lit) {
+      frag = frag.replace("#include <color_fragment>", "")
+        .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance *= vColor.rgb;");
+    }
+    if (opts.grain) {
+      frag = frag.replace("#include <color_fragment>", `#include <color_fragment>
+        diffuseColor.rgb *= 0.86 + 0.16 * grain(vGround * 2.3) + 0.12 * grain(vGround * 7.0);`);
+    }
+    shader.fragmentShader = frag;
+  };
+  return m;
+}
+
+/** Materials by the names build_world.py gives them. */
+export const SURFACE = {
+  matte: surface({}),
+  paint: surface({ roughness: 0.5 }),
+  metal: surface({ roughness: 0.38, metalness: 0.55 }),
+  glass: surface({ roughness: 0.12, metalness: 0.65 }),
+  leaf: surface({ roughness: 0.95, flatShading: true }),
+  terrain: surface({ roughness: 1, flatShading: true }, { grain: true }),
+  window: surface({ color: 0x2c3f4d, roughness: 0.15, metalness: 0.4, emissive: 0xffffff }, { lit: true }),
+  lamp: surface({ color: 0xf4efe4, roughness: 0.4, emissive: 0xffffff }, { lit: true }),
+  glow: surface({ color: 0x3b4650, roughness: 0.4, emissive: TEAL }),
+  price: surface({ color: 0x3b4650, roughness: 0.4, emissive: TEAL }),
+};
+
 const std = (color: number, roughness = 0.7, metalness = 0.05, extra: THREE.MeshStandardMaterialParameters = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
 
+/** Plain materials for the parts that move. */
 export const M = {
-  slab: std(0x24272b, 0.92),
-  slabTop: std(0x2b2f34, 0.85),
-  white: std(0xd3d7dd, 0.62),
-  light: std(0xb4bac2, 0.66),
+  light: std(0xd9d6cf, 0.6),
   grey: std(0x7d848d, 0.6, 0.15),
   dark: std(0x3a3f45, 0.55, 0.2),
-  metal: std(0x9ea6af, 0.35, 0.6),
-  glass: std(0x1b2a33, 0.15, 0.4, { emissive: 0x0b3d40, emissiveIntensity: 0.6 }),
-  rock: std(0x4a4f55, 0.95),
-  concrete: std(0xa9adb3, 0.8),
-  teal: std(0x0a3530, 0.4, 0, { emissive: TEAL, emissiveIntensity: 1.9 }),
-  tealSoft: std(0x0a3530, 0.4, 0, { emissive: TEAL, emissiveIntensity: 0.9 }),
-  white_glow: std(0xffffff, 0.3, 0, { emissive: 0xffffff, emissiveIntensity: 1.6 }),
+  glow: std(0x0a3530, 0.4, 0, { emissive: TEAL, emissiveIntensity: 0.9 }),
+  white_glow: std(0xffffff, 0.3, 0, { emissive: 0xffffff, emissiveIntensity: 1.2 }),
   red: std(0x400000, 0.4, 0, { emissive: 0xff3b30, emissiveIntensity: 3 }),
-  leaf: std(0x3f5a52, 0.9),
-  leafDark: std(0x2f4640, 0.9),
-  trunk: std(0x4b4540, 0.9),
-  coal: std(0x202326, 0.95),
-  pad: std(0x2f3338, 0.7),
-  bagasse: std(0x7a7363, 0.98),
 };
 
 /** Matrix from position, Euler rotation (radians) and scale. */
@@ -58,24 +106,6 @@ export class Kit {
     return this;
   }
 
-  /** Box resting on y (its bottom at p[1]). */
-  box(w: number, h: number, d: number, material: THREE.Material, p: [number, number, number], ry = 0) {
-    return this.add(new THREE.BoxGeometry(w, h, d), material, tf([p[0], p[1] + h / 2, p[2]], [0, ry, 0]));
-  }
-
-  /** Vertical cylinder resting on y. */
-  cyl(rTop: number, rBottom: number, h: number, material: THREE.Material, p: [number, number, number], seg = 24) {
-    return this.add(new THREE.CylinderGeometry(rTop, rBottom, h, seg), material, tf([p[0], p[1] + h / 2, p[2]]));
-  }
-
-  /** Horizontal pipe from a to b. */
-  pipe(a: THREE.Vector3, b: THREE.Vector3, r: number, material: THREE.Material) {
-    const len = a.distanceTo(b);
-    const g = new THREE.CylinderGeometry(r, r, len, 10);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-    return this.add(g, material, new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(1, 1, 1)));
-  }
-
   build(shadows = true): THREE.Group {
     const group = new THREE.Group();
     for (const [material, geos] of this.parts) {
@@ -94,8 +124,6 @@ function withUv(g: THREE.BufferGeometry) {
   g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(n * 2), 2));
   return g;
 }
-
-export const rounded = (w: number, h: number, d: number, r = 0.25) => new RoundedBoxGeometry(w, h, d, 3, r);
 
 /** A canvas texture drawn once. */
 export function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void, srgb = true) {

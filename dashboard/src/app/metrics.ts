@@ -132,8 +132,33 @@ const average = (v: (number | null)[]) => {
 /** Month-to-date figures from the complete days of `month`. */
 export function monthStats(daily: DailyRow[], month: string): MonthStats {
   const { rows: all, preliminary } = completeRows(daily);
-  const rows = all.filter((r) => monthOf(r.date) === month);
-  const prev = all.filter((r) => monthOf(r.date) === prevMonth(month));
+  return statsOf(month, all.filter((r) => monthOf(r.date) === month), all.filter((r) => monthOf(r.date) === prevMonth(month)), preliminary);
+}
+
+/** The same figures for one day of the month (`index` into its rows). */
+export function dayStats(month: MonthStats, index: number): MonthStats {
+  return statsOf(month.month, month.rows.slice(index, index + 1), [], []);
+}
+
+/** Where a day's value sits between the lowest (0) and highest (1) of its month. */
+export function pace(series: (number | null)[], index: number): number {
+  const k = known(series);
+  const v = series[index] ?? null;
+  const lo = Math.min(...k);
+  const hi = Math.max(...k);
+  return v === null || hi <= lo ? 0.5 : (v - lo) / (hi - lo);
+}
+
+/** Where a price sits between cheap (0) and expensive (1) days, leaving out the extreme 5% at each end. */
+export function priceLevel(daily: DailyRow[], price: number | null): number | null {
+  const k = known(daily.map((r) => r.price_avg)).sort((a, b) => a - b);
+  if (price === null || k.length < 2) return null;
+  const lo = k[Math.floor(0.05 * (k.length - 1))]!;
+  const hi = k[Math.ceil(0.95 * (k.length - 1))]!;
+  return hi > lo ? Math.max(0, Math.min(1, (price - lo) / (hi - lo))) : 0.5;
+}
+
+function statsOf(month: string, rows: DailyRow[], prev: DailyRow[], preliminary: string[]): MonthStats {
   const genDaily = rows.map(dayGeneration);
   const gen = sumOf(genDaily);
   const days = rows.length;

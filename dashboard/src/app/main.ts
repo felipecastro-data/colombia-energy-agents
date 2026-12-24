@@ -8,7 +8,7 @@ import { renderCard } from "./cards";
 import { $, el } from "./dom";
 import { ago, fmt, shortDate } from "./format";
 import { icon } from "./icons";
-import { availableMonths, completeRows, defaultMonth, monthLabel, monthStats, SOURCES } from "./metrics";
+import { availableMonths, completeRows, dayStats, defaultMonth, monthLabel, monthStats, pace, priceLevel, SOURCES } from "./metrics";
 import type { MonthStats } from "./metrics";
 import { renderPanels } from "./panels";
 import { bogotaToday } from "./time";
@@ -23,11 +23,13 @@ const state: {
   loadingMonth: string | null;
   selected: NodeKey | null;
   world: World | null;
-} = { data: null, month: null, stats: null, plants: new Map(), loadingMonth: null, selected: null, world: null };
+  /** Day shown in the world (index into the month's days), or null for the whole month. */
+  day: number | null;
+} = { data: null, month: null, stats: null, plants: new Map(), loadingMonth: null, selected: null, world: null, day: null };
 
 // ---- world -----------------------------------------------------------------------------
 
-function worldLabels(s: MonthStats): WorldLabel[] {
+function worldLabels(s: MonthStats, day: boolean): WorldLabel[] {
   const gwh = (v: number) => `${fmt(v, v < 100 ? 1 : 0)} GWh`;
   const labels: WorldLabel[] = [
     { key: "hub", title: "Total energy", abbr: "Total", color: "var(--teal)", short: gwh(s.gen),
@@ -35,7 +37,7 @@ function worldLabels(s: MonthStats): WorldLabel[] {
     { key: "grid", title: "Substation", abbr: "Grid", color: "var(--teal)", short: `${fmt(s.priceAvg, 0)} COP`,
       rows: [["Spot price", `${fmt(s.priceAvg, 0)} COP/kWh`], ["Gen − demand", `${s.balance >= 0 ? "+" : ""}${fmt(s.balance, 0)} GWh`]] },
     { key: "city", title: "Demand", abbr: "Demand", color: "var(--amber)", short: gwh(s.demand),
-      rows: [["Real demand", gwh(s.demand)], ["Peak day", s.peakDemand ? `${fmt(s.peakDemand.value, 1)} GWh` : "–"]] },
+      rows: [["Real demand", gwh(s.demand)], day ? ["Spot price", `${fmt(s.priceAvg, 0)} COP/kWh`] : ["Peak day", s.peakDemand ? `${fmt(s.peakDemand.value, 1)} GWh` : "–"]] },
   ];
   for (const info of SOURCES) {
     const src = s.sources[info.key];
@@ -52,28 +54,104 @@ function worldLabels(s: MonthStats): WorldLabel[] {
 }
 
 function updateWorld() {
-  const s = state.stats;
-  if (!state.world || !s) return;
+  const month = state.stats;
+  if (!month) return;
+  const { day } = state;
+  const s = day === null ? month : dayStats(month, day);
+  const price = priceLevel(state.data?.daily ?? [], s.priceAvg);
+  renderTimeline(month, s, price);
+  if (!state.world) return;
   const shares: Partial<Record<NodeKey, number>> = { hub: 1, grid: 0.8, city: 0.8 };
   for (const info of SOURCES) shares[info.key] = s.sources[info.key].share / 100;
-  state.world.setData(shares, s.reservoir.end, worldLabels(s));
+  const paces: Partial<Record<NodeKey, number>> = {};
+  if (day !== null) {
+    for (const info of SOURCES) paces[info.key] = pace(month.sources[info.key].daily, day);
+    paces.city = paces.grid = pace(month.rows.map((r) => r.demand_gwh), day);
+  }
+  state.world.setData(shares, s.reservoir.end, price, worldLabels(s, day !== null), paces);
+}
+
+// ---- timeline: one day at a time -----------------------------------------------------------
+
+const DAY_MS = 900;
+let playing: ReturnType<typeof setInterval> | undefined;
+
+function renderTimeline(month: MonthStats, shown: MonthStats, price: number | null) {
+  const { day } = state;
+  $("#timeline").hidden = month.rows.length < 2;
+  const range = $<HTMLInputElement>("#tl-range");
+  const last = Math.max(0, month.rows.length - 1);
+  range.max = String(last);
+  range.value = String(day ?? last);
+  range.style.setProperty("--fill", `${last ? (Number(range.value) / last) * 100 : 100}%`);
+  range.setAttribute("aria-valuetext", day === null ? "Whole month" : shortDate(month.dates[day]!));
+  $("#tl-date").textContent = day === null ? "Whole month" : shortDate(month.dates[day]!);
+  const swatch = el("i");
+  swatch.style.setProperty("--p", String(price ?? 0));
+  const cost = el("span", "tl-price");
+  cost.title = "Colors the glow around the city: green is cheap, red is expensive";
+  cost.append(swatch, `${fmt(shown.priceAvg, 0)} COP/kWh`);
+  $("#tl-facts").replaceChildren(cost, el("span", "tl-res", `Reservoir ${fmt(shown.reservoir.end, 1)}%`));
+  $("#tl-month").hidden = day === null;
+  const label = playing ? "Pause" : "Play the month day by day";
+  const play = $("#tl-play");
+  if (play.getAttribute("aria-label") !== label) {
+    play.replaceChildren(icon(playing ? "pause" : "play", 15));
+    play.setAttribute("aria-label", label);
+    play.title = label;
+  }
+}
+
+function showDay(day: number | null) {
+  state.day = day;
+  updateWorld();
+}
+
+function pause() {
+  clearInterval(playing);
+  playing = undefined;
+}
+
+function wireTimeline() {
+  const last = () => (state.stats?.rows.length ?? 1) - 1;
+  $("#tl-play").addEventListener("click", () => {
+    if (playing) {
+      pause();
+      updateWorld();
+      return;
+    }
+    playing = setInterval(() => {
+      const next = (state.day ?? 0) + 1;
+      if (next >= last()) pause();
+      showDay(Math.min(next, last()));
+    }, DAY_MS);
+    showDay(state.day === null || state.day >= last() ? 0 : state.day);
+  });
+  $("#tl-range").addEventListener("input", (e) => {
+    pause();
+    showDay(Number((e.target as HTMLInputElement).value));
+  });
+  $("#tl-month").addEventListener("click", () => {
+    pause();
+    showDay(null);
+  });
 }
 
 async function startWorld() {
   const host = $("#world");
   try {
     const { World } = await import("./world/world");
-    const world = new World(host);
+    const light = () => document.documentElement.dataset.theme === "light";
+    const world = await World.create(host, light());
     world.onSelect = (key) => (key ? openCard(key) : closeCard());
     state.world = world;
-    world.setTheme(document.documentElement.dataset.theme === "light");
+    world.setTheme(light()); // it may have been switched while loading
     updateWorld();
     if (state.selected) world.select(state.selected);
+    $("#world-msg").hidden = true;
   } catch (e) {
     console.error(e);
-    const msg = $("#world-msg");
-    msg.hidden = false;
-    msg.textContent = "The 3D view needs WebGL, which this browser could not start. The figures below still work.";
+    $("#world-msg").textContent = "The 3D view could not start: it needs WebGL and a working connection. The figures around it still work.";
   }
 }
 
@@ -131,6 +209,8 @@ function render() {
 }
 
 function setMonth(month: string) {
+  pause();
+  state.day = null;
   state.month = month;
   render();
   void loadPlants(month, state.stats?.through ?? null);
@@ -178,6 +258,7 @@ function wireChrome() {
     }
     setTheme(next);
   });
+  wireTimeline();
   $("#month").addEventListener("change", (e) => setMonth((e.target as HTMLSelectElement).value));
   $("#zin").append(icon("plus", 16));
   $("#zout").append(icon("minus", 16));

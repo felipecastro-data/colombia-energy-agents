@@ -1,17 +1,16 @@
-// Day look for the 3D world. The models are written for the night (dark) look; `applyDay`
-// recolors their materials in place, keeping each material's night values so switching
-// back restores them exactly. Teal accents turn blue, neutral surfaces turn white-grey,
-// and additive glows (invisible on a light floor) switch to normal blending.
+// Day look for the moving and glowing parts of the 3D world, which are written for the
+// night (dark) look; `applyDay` recolors their materials in place, keeping each one's night
+// values so switching back restores them exactly. Teal accents turn blue, and additive glows
+// (invisible on light ground) switch to normal blending. The Blender models keep their own
+// colors in both themes: World.setTheme changes only their lights.
 
 import * as THREE from "three";
 
-export const NIGHT_BG = new THREE.Color(0x15171a);
-export const DAY_BG = new THREE.Color(0xe8edf5);
+export const NIGHT_BG = new THREE.Color(0x131a24);
+export const DAY_BG = new THREE.Color(0xdce8f0);
 
 const ACCENT = new THREE.Color(0x2f63e8);
 const ACCENT_HUE = 0.62;
-/** Day colors of the floor shader, by uniform name. */
-const FLOOR: Record<string, THREE.Color> = { uBase: new THREE.Color(0xeef2f8), uLine: new THREE.Color(0xc9d3e1) };
 
 type Snapshot = {
   color?: THREE.Color;
@@ -36,12 +35,9 @@ function toAccent(c: THREE.Color) {
   c.copy(ACCENT).multiplyScalar(m / a);
 }
 
-/** A lit surface's base color by day. */
+/** A lit part's base color by day: teal turns blue, natural colors stay. */
 export function daySurface(c: THREE.Color) {
-  if (isTeal(c)) return c.setHSL(ACCENT_HUE, 0.65, Math.max(hsl.l, 0.5), SRGB);
-  c.getHSL(hsl, SRGB);
-  if (hsl.s < 0.2 || hsl.l < 0.1) return c.setHSL(0.6, 0.12, 0.72 + 0.28 * hsl.l, SRGB);
-  return c.setHSL(hsl.h, hsl.s * 0.8, 0.3 + 0.7 * hsl.l, SRGB);
+  return isTeal(c) ? c.setHSL(ACCENT_HUE, 0.65, Math.max(hsl.l, 0.5), SRGB) : c;
 }
 
 function snapshot(m: THREE.Material): Snapshot {
@@ -49,7 +45,7 @@ function snapshot(m: THREE.Material): Snapshot {
   const uniforms: Record<string, THREE.Color> = {};
   for (const [k, u] of Object.entries(any.uniforms ?? {})) {
     // uBg is the scene background itself, which World.setTheme sets. Saving it here would
-    // keep the day color as "night" when the page opens by day, and haze the night floor.
+    // keep the day color as "night" when the page opens by day, and haze the night sea.
     if (k !== "uBg" && u.value instanceof THREE.Color) uniforms[k] = u.value.clone();
   }
   return {
@@ -87,8 +83,7 @@ function apply(m: THREE.Material, night: Snapshot, light: boolean) {
   }
   for (const k of Object.keys(night.uniforms)) {
     const c = any.uniforms![k]!.value as THREE.Color;
-    if (FLOOR[k]) c.copy(FLOOR[k]);
-    else if (isTeal(c)) toAccent(c);
+    if (isTeal(c)) toAccent(c);
   }
 }
 
@@ -98,7 +93,7 @@ export function applyDay(root: THREE.Object3D, light: boolean) {
   root.traverse((o) => {
     const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
     for (const m of mat ? (Array.isArray(mat) ? mat : [mat]) : []) {
-      if (seen.has(m)) continue;
+      if (seen.has(m) || m.userData.surface) continue;
       seen.add(m);
       m.userData.night ??= snapshot(m);
       apply(m, m.userData.night as Snapshot, light);
