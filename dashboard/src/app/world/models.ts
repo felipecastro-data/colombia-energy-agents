@@ -5,7 +5,7 @@
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { beacon, clock, plainWater, plume, streamMaterial, underGlow, view, waterMaterial } from "./fx";
+import { beacon, clock, plainWater, plume, underGlow, view, waterfall, waterMaterial } from "./fx";
 import { approach, canvasTexture, Kit, M, rng, softDot, SURFACE, TEAL, tf } from "./kit";
 
 export type NodeKey = "hub" | "hydro" | "thermal" | "solar" | "wind" | "cogen" | "grid" | "city";
@@ -94,7 +94,7 @@ function roundGlow(w: number) {
 /** Label anchors (world space): beside each model, clear of what it shows. */
 const ANCHORS: Record<NodeKey, [number, number, number, Facility["side"], number]> = {
   hub: [0, 7.6, 0, "top", 7.4],
-  hydro: [-25.5, 6.2, -10.5, "left", 5.6],
+  hydro: [-25.5, 6.2, -10.5, "left", 7.6],
   thermal: [3.6, 12.2, -21.6, "top", 8.2],
   solar: [-24.4, 2.0, -2.5, "left", 3.0],
   wind: [-11.2, 0, 21.5, "left", 5.4],
@@ -219,36 +219,33 @@ function hydro(models: Models): Hydro {
   const f = facility("hydro", -S, -S, models);
   const g = f.group;
   const W = 15;
-  const H = 3.8;
-  const half = W / 2 - 0.4;
-  const damZ = -0.6;
+  // The dam's shape: DAM_Z, SILL, SPILL, TOE and spill_y() in build_world.py.
+  const damZ = -1.2;
+  const sill = 3.3;
+  const spill = 3.75;
+  const toe = damZ + 4.2;
   const setFocus = highlight(g, W);
 
-  // Water: reservoir surface, spillway chutes, tailrace, the drop into the river, spray.
-  const water = new THREE.Mesh(plainWater(new THREE.PlaneGeometry(W - 2.3, half + damZ - 0.9), 0.5), waterMaterial());
-  water.rotation.x = -Math.PI / 2;
-  water.position.set(0, TOP + H * 0.7, (-half + damZ) / 2 - 0.1);
-  g.add(water);
-  const gates = [-3.2, 0, 3.2];
-  const slope = Math.atan2(1.45, H);
-  const fallLen = Math.hypot(1.45, H);
-  for (const gx of gates) {
-    const fall = new THREE.Mesh(new THREE.PlaneGeometry(1.72, fallLen), streamMaterial(1.9, 1));
-    fall.position.set(gx, TOP + H / 2 + 0.06, damZ + 0.95);
-    fall.rotation.x = -slope;
-    g.add(fall);
-  }
-  const riverLen = half - damZ - 1.2;
-  const river = new THREE.Mesh(plainWater(new THREE.PlaneGeometry(8.7, riverLen), 0.2, 1), waterMaterial());
-  river.rotation.x = -Math.PI / 2;
-  river.position.set(0, TOP + 0.09, damZ + 1.6 + riverLen / 2);
-  g.add(river);
-  const drop = new THREE.PlaneGeometry(3.4, 1, 1, 4);
-  const edge: [number, number][] = [[TOP + 0.1, half + 0.1], [TOP + 0.1, W / 2 + 0.05], [0.6, W / 2 + 0.22], [0.1, W / 2 + 0.3], [-0.24, W / 2 + 0.45]];
-  const dp = drop.attributes.position!;
-  for (let i = 0; i < dp.count; i++) dp.setXYZ(i, dp.getX(i), ...edge[Math.floor(i / 2)]!);
-  g.add(new THREE.Mesh(drop, streamMaterial(0.9, 1)));
-  const spray = plume([...gates.map((gx) => new THREE.Vector3(gx, TOP + 0.2, damZ + 2.1)), new THREE.Vector3(0, 0, W / 2 + 0.6)], 10, 1.4, 1.3, new THREE.Color(0.95, 0.95, 0.95));
+  // Water, from the top: reservoir, spillway, basin, the drop into the river, and mist.
+  const flat = (x0: number, x1: number, z0: number, z1: number, y: number, river: number, foam: number) => {
+    const m = new THREE.Mesh(plainWater(new THREE.PlaneGeometry(x1 - x0, z1 - z0, 1, 12), river ? 0.25 : 0.5, river, foam), waterMaterial());
+    m.rotation.x = -Math.PI / 2;
+    m.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
+    g.add(m);
+    return m;
+  };
+  const water = flat(-6.1, 6.1, -6.3, damZ, TOP + sill + 0.9, 0, 0);
+  const slope = Array.from({ length: 25 }, (_, i): [number, number] => {
+    const z = damZ + (toe + 0.15 - damZ) * (i / 24);
+    return [TOP + 0.24 + (sill + 0.18) * (1 - THREE.MathUtils.smoothstep(z, damZ + 0.1, toe)), z];
+  });
+  g.add(waterfall(spill * 2, slope, [0.1, 0.85]));
+  flat(-spill, spill, toe - 0.1, W / 2, TOP + 0.24, 1, 1);
+  const drop: [number, number][] = [[TOP + 0.24, W / 2 - 0.05], [TOP + 0.16, W / 2 + 0.12], [0.6, W / 2 + 0.24], [0.1, W / 2 + 0.34], [-0.24, W / 2 + 0.4]];
+  g.add(waterfall(spill * 2, drop, [0.35, 0.9]));
+  const mist = [-3, -1.8, -0.6, 0.6, 1.8, 3].map((x) => new THREE.Vector3(x, TOP + 0.25, toe));
+  const spray = plume([...mist, new THREE.Vector3(-2, -0.1, W / 2 + 0.6), new THREE.Vector3(2, -0.1, W / 2 + 0.6)], 12, 1.1, 1.7,
+    new THREE.Color(0.95, 0.95, 0.95), new THREE.Vector2(0.2, 1.4));
   g.add(spray.object);
 
   let level = 0.7;
@@ -259,7 +256,7 @@ function hydro(models: Models): Hydro {
     },
     update(dt: number) {
       setFocus(f.focus);
-      water.position.y = approach(water.position.y, TOP + 0.9 + (H - 1.0) * level, dt, 3);
+      water.position.y = approach(water.position.y, TOP + sill + 0.45 + 1.15 * level, dt, 3);
       spray.set(f.level);
       spray.update();
     },

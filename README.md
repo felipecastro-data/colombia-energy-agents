@@ -606,7 +606,7 @@ resources but don't grant access to them.
   stop at Oct 31.
 - **Little usage data.** Only one question has run through the full dashboard bridge so
   far, so there is no meaningful average for duration or usage.
-- **Python scripts have no unit tests.** The 44 tests cover the dashboard's TypeScript.
+- **Python scripts have no unit tests.** The 47 tests cover the dashboard's TypeScript.
 - **The Ask queue needs the Mac.** Questions wait while it is off or asleep, and the bridge
   is macOS-only.
 - **Not financial or trading advice.** This is an independent project, not affiliated with

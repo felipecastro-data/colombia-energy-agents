@@ -246,88 +246,147 @@ def hub(k, rng):
         k.dome(0.17, (x, 1.1, z), "#ffffff", "glow", 16)
 
 
+# The dam's shape, in the plant's own coordinates (+z is downstream). models.ts lays the
+# moving water on the same profile, so change both together.
+DAM_Z, DAM_H, SILL, SPILL = -1.2, 5.2, 3.3, 3.75  # axis, crest, spillway sill, half width
+TOE = DAM_Z + 4.2
+
+
+def spill_y(z):
+    """Height of the spillway's concrete: an S-curve from the sill down to the basin."""
+    return 0.12 + (SILL + 0.18) * (1 - smooth(DAM_Z + 0.1, TOE, z))
+
+
+def hydro_ground(x, z):
+    """The rocky valley around the dam: rims hold the reservoir, banks fall to the river."""
+    x, z = np.asarray(x, float), np.asarray(z, float)
+    n = fbm(x, z, 0.45, 31, 4)
+    up = 1 - smooth(DAM_Z + 0.2, DAM_Z + 0.6, z)
+    rim = np.maximum(smooth(5.2, 6.0, np.abs(x)), smooth(-5.4, -6.2, z)) * (DAM_H + 0.45 + 0.6 * np.maximum(n, -0.3))
+    left = smooth(6.9, 0.2, z) ** 0.75 * smooth(4.0, 5.3, -x) * (DAM_H + 0.1 + 1.1 * n)
+    right = smooth(2.0, 0.1, z) * smooth(4.0, 4.7, x) * (DAM_H - 0.2 + 0.5 * n)
+    h = np.where(z < DAM_Z + 0.4, rim * up + (1 - up) * np.maximum(left, right), np.maximum(left, right))
+    edge = np.minimum(7.3 - np.abs(x), 7.3 - np.abs(z)) + 0.35 * n
+    h = h * smooth(-0.1, 0.7 + 0.8 * smooth(DAM_Z - 1, DAM_Z + 1.5, z), edge) ** 0.7
+    # Weathered into ledges, so the rock reads as layers instead of one sheer face.
+    step = 0.95
+    q = h / step + 0.35 * n
+    return np.maximum(0, h + 0.75 * step * (np.floor(q) + smooth(0.35, 0.95, q - np.floor(q)) - q) * smooth(0.3, 1.2, h) * smooth(DAM_Z, DAM_Z + 1, z))
+
+
 def hydro(k, rng):
-    W, H, dz = 15, 3.8, -0.6
-    half = W / 2 - 0.4
+    W, dz, H = 15, DAM_Z, DAM_H
+    SAND, SAND_D, GLASS = "#cbbfa6", "#aa9d84", "#2f6f93"
     platform(k, W, GRASS_D)
-    # Valley walls: stacked rock holding the reservoir, planted on top.
-    def cliff(x, z, w, d, h, seed):
-        k.box(w, h, d, (x, 0, z), "#8f887b", b=0.12)
-        r = np.random.default_rng(seed)
-        n = 5 if LITE else 12
-        for i in range(n):
-            u = (i + 0.5) / n - 0.5
-            px, pz = (x + u * w, z) if w > d else (x, z + u * d)
-            for lv in range(2 if LITE else 3):
-                q = lv / 3 * h + r.uniform(0, 0.4)
-                sz = r.uniform(0.5, 0.85)
-                sx = r.choice([-1, 1]) * (min(w, d) / 2 - 0.1)
-                k.blob(sz, (px + (0 if w > d else sx), q, pz + (sx if w > d else 0)), ROCK if r.random() < 0.6 else "#9a9384", seed=int(r.integers(999)), s=(1, 0.8, 1))
-    back = (-half + dz) / 2
-    cliff(0, -half + 0.4, W - 0.8, 0.8, H + 0.35, 1)
-    cliff(-half + 0.4, back, 0.8, half + dz, H + 0.3, 2)
-    cliff(half - 0.4, back, 0.8, half + dz, H + 0.3, 3)
-    k.box(W - 2, 0.1, half + dz - 0.6, (0, 0, back), "#5d5a4c", b=0)
-    for x, z, s in ((-6.4, -6.3, 1.5), (-4.4, -6.7, 1.0), (6.2, -6.4, 1.4), (6.6, -4.4, 0.95), (-6.7, -4.0, 1.0), (1.5, -6.9, 0.8)):
-        k.blob(s, (x, H + 0.35, z), ROCK, seed=int(x * 7 + 60), s=(1, 0.8, 1), sub=2)
-    # Dam body: buttressed gravity profile, with darker lift joints.
-    span = W - 0.8
-    k.prism([(dz - 0.9, 0), (dz + 1.6, 0), (dz + 0.15, H), (dz - 0.9, H)], -span / 2, span / 2, CONCRETE)
-    zf = lambda y: dz + 1.6 - 1.45 * y / H
-    for i in range(1, 6):
-        y = i * H / 6
-        k.box(span, 0.035, 0.05, (0, y, zf(y) + 0.005), CONCRETE_D, b=0)
-    gates = (-3.2, 0, 3.2)
-    for gx in (-6.6, -5.0, -1.6, 1.6, 5.0, 6.6):  # buttresses
-        k.prism([(dz + 0.1, 0), (dz + 2.0, 0), (dz + 0.45, H), (dz + 0.1, H)], gx - 0.2, gx + 0.2, "#d0cabd")
-    for gx in gates:  # spillway chutes with training walls
+    # Valley sides: a faceted height field, rock where steep and grass where flat.
+    ax = np.linspace(-7.35, 7.35, 28 if LITE else 64)
+    X, Z = np.meshgrid(ax, ax, indexing="ij")
+    j = np.random.default_rng(3)
+    inner = (np.abs(X) < 7.3) & (np.abs(Z) < 7.3)
+    X, Z = X + j.uniform(-0.09, 0.09, X.shape) * inner, Z + j.uniform(-0.09, 0.09, Z.shape) * inner
+    P = np.stack([X, hydro_ground(X, Z), Z], -1).reshape(-1, 3)
+    i = np.arange(X.size).reshape(X.shape)
+    a, b, c, d = i[:-1, :-1].ravel(), i[1:, :-1].ravel(), i[1:, 1:].ravel(), i[:-1, 1:].ravel()
+    f = P[np.concatenate([np.stack([a, d, c], 1), np.stack([a, c, b], 1)])]
+    f = f[f[:, :, 1].max(1) > 0.06]
+    n = np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    mid = f.mean(1)
+    steep = smooth(0.8, 0.6, n[:, 1])[:, None]
+    strata = (0.5 + 0.5 * np.sin(mid[:, 1] * 5 + mid[:, 0] * 0.7))[:, None]
+    rock = srgb("#94836a") * (1 - strata) + srgb("#ab9a7e") * strata
+    col = (rock * steep + srgb("#6f8c46") * (1 - steep)) * j.uniform(0.85, 1.12, (len(f), 1))
+    k.add("matte", f.reshape(-1, 3), np.repeat(n, 3, 0), np.arange(len(f) * 3).reshape(-1, 3), np.repeat(col, 3, 0))
+    ground = lambda x, z: float(hydro_ground([x], [z])[0])
+
+    # Spillway: one wide curved chute between training walls, with a sill at the toe.
+    zs = np.linspace(dz - 0.5, TOE, 9 if LITE else 18)
+    for z0, z1 in zip(zs, zs[1:]):
+        y0, y1 = float(spill_y(z0)), float(spill_y(z1))
+        k.prism([(z0, 0), (z1, 0), (z1, y1), (z0, y0)], -SPILL, SPILL, SAND_D)
         for sg in (-1, 1):
-            k.prism([(dz + 0.1, 0), (dz + 2.15, 0), (dz + 2.15, 0.5), (dz + 0.55, H), (dz + 0.1, H)], gx + sg * 0.95 - 0.09, gx + sg * 0.95 + 0.09, WHITE)
-        k.box(1.8, 0.35, 0.3, (gx, 0, dz + 2.35), CONCRETE_D)
-    # Crest road, parapets, gate houses with red gates.
-    k.box(span, 0.25, 1.5, (0, H, dz - 0.3), CONCRETE)
-    k.box(span, 0.02, 0.9, (0, H + 0.25, dz - 0.3), ASPHALT, b=0)
-    for i in range(16):
-        k.box(0.4, 0.012, 0.04, (-6.6 + i * 0.88, H + 0.27, dz - 0.3), WHITE, b=0)
-    for z in (dz + 0.38, dz - 0.98):
-        k.box(span, 0.2, 0.08, (0, H + 0.25, z), WHITE)
-    for gx in gates:
-        for sg in (-1, 1):
-            k.box(0.3, 1.25, 1.7, (gx + sg * 1.05, H, dz - 0.3), WHITE, b=0.05)
-        k.box(2.6, 0.3, 1.8, (gx, H + 1.25, dz - 0.3), WHITE, b=0.06)
-        k.prism([(dz - 1.25, H + 1.55), (dz + 0.65, H + 1.55), (dz - 0.3, H + 2.0)], gx - 1.35, gx + 1.35, TERRA)
-        k.box(1.8, 0.7, 0.1, (gx, H + 0.25, dz + 0.3), RED, "paint")
-        for i in range(3):
-            k.box(0.06, 0.7, 0.06, (gx - 0.6 + i * 0.6, H + 0.25, dz + 0.37), "#93342b", "paint", b=0)
-    for x in np.arange(-6.8, 7, 1.7):
-        lamp(k, x, dz + 0.38, 0.6, H + 0.4)
-    # Intake towers in the reservoir, with bridges.
-    for x in (-1.6, 1.6):
-        k.cyl(0.45, 0.42, H + 0.35, (x, 0, dz - 2.3), CONCRETE, seg=20)
-        k.lathe([(0.56, H + 0.35), (0.56, H + 0.45), (0.5, H + 0.45), (0, H + 0.85)], (x, 0, dz - 2.3), TERRA, seg=20)
-        k.box(0.3, 0.08, 1.2, (x, H + 0.2, dz - 1.5), STEEL_D, "metal")
-    # Powerhouse with penstocks and the switchyard beside the tailrace.
-    office(k, 2.3, 1.9, 3.4, 6.0, 3.4, rng, CREAM)
-    for z in (2.3, 3.4, 4.5):
-        k.box(0.06, 1.0, 0.7, (4.85, 0.1, z), DARK, "paint")
-    for x in (5.5, 6.5):
-        k.tube((x, H - 0.7, dz + 0.2), (x, 0.75, 1.7), 0.24, "#7d8b96", "metal", 14)
-        for t in (0.25, 0.55, 0.85):
-            y = H - 0.7 + (0.75 - H + 0.7) * t
-            k.box(0.62, y, 0.22, (x, 0, dz + 0.2 + (1.5 - dz) * t), CONCRETE)
-    exit_tower(k, (5.6, 6.3), (W / 2 - 0.5, 5.0))
-    # Riprap banks along the tailrace.
-    r = np.random.default_rng(9)
+            k.prism([(z0, 0), (z1, 0), (z1, y1 + 0.8), (z0, y0 + 0.8)], sg * (SPILL + 0.2) - 0.2, sg * (SPILL + 0.2) + 0.2, SAND)
+    for sg in (-1, 1):  # walls along the basin, down to the river
+        k.box(0.4, 0.75, 7.45 - TOE, (sg * (SPILL + 0.2), 0, (7.45 + TOE) / 2), SAND)
+        k.box(0.5, 0.9, 0.5, (sg * (SPILL + 0.2), 0, 7.2), SAND_D)
+    # Piers and steel gates, held part open: water runs out beneath them.
+    for x in (-1.25, 1.25):
+        k.prism([(dz - 1.0, 0), (dz + 0.9, 0), (dz + 1.5, SILL - 0.2), (dz + 0.7, H), (dz - 1.0, H)], x - 0.2, x + 0.2, SAND)
+    for x in (-2.5, 0, 2.5):
+        k.box(2.12, 1.3, 0.14, (x, SILL + 0.52, dz + 0.05), "#3a6d94", "paint")
+        for y in (0.62, 1.05, 1.5):
+            k.box(2.12, 0.09, 0.12, (x, SILL + y, dz + 0.16), "#2b5270", "paint", b=0)
+        for u in (-0.7, 0, 0.7):
+            k.box(0.08, 1.2, 0.1, (x + u, SILL + 0.55, dz + 0.16), "#2b5270", "paint", b=0)
+    # Towers either side, ribbed like cast concrete, and wing walls into the rock.
     for sg in (-1, 1):
-        for i in range(9 if LITE else 20):
-            z = 1.6 + i / (9 if LITE else 20) * 5.7
-            k.blob(r.uniform(0.24, 0.5), (sg * r.uniform(4.25, 4.65), 0.02, z), ROCK if r.random() < 0.6 else "#a39b8b", seed=i + 40, s=(1, 0.7, 1))
-    k.box(8.8, 0.05, 6.0, (0, -0.02, 4.2), "#4d5a4a", b=0)
+        x = sg * 5.0
+        k.box(2.1, H, 3.0, (x, 0, dz), SAND, b=0.06)
+        for u in np.linspace(-0.85, 0.85, 5):
+            k.box(0.2, H - 0.35, 0.12, (x + u, 0, dz + 1.53), SAND_D)
+        for u in np.linspace(-1.2, 1.2, 6):
+            k.box(0.12, H - 0.35, 0.2, (x + 1.08, 0, dz + u), SAND_D)
+        k.box(2.3, 0.22, 3.2, (x, H - 0.22, dz), CONCRETE, b=0.04)
+        k.box(0.8, H, 1.5, (sg * 6.3, 0, dz - 0.2), SAND, b=0.05)
+    # Crest road on girders, with railings and lamps.
+    k.box(13.5, 0.22, 1.5, (0, H, dz - 0.2), CONCRETE)
+    k.box(13.5, 0.02, 1.0, (0, H + 0.22, dz - 0.2), ASPHALT, b=0)
+    for z in (dz - 0.75, dz + 0.35):
+        k.box(7.9, 0.34, 0.16, (0, H - 0.34, z), SAND_D)
+    for z in (dz - 0.92, dz + 0.52):
+        for x in np.linspace(-6.7, 6.7, 10 if LITE else 20):
+            k.box(0.045, 0.4, 0.045, (x, H + 0.22, z), STEEL_D, "paint", b=0)
+        for y in (0.42, 0.6):
+            k.strut((-6.7, H + y, z), (6.7, H + y, z), 0.022, STEEL_D, "metal")
+    for i in range(12):
+        k.box(0.5, 0.012, 0.05, (-6.05 + i * 1.1, H + 0.24, dz - 0.2), WHITE, b=0)
+    for x in (-6.5, -3.2, 0, 3.2, 6.5):
+        lamp(k, x, dz + 0.45, 0.8, H + 0.22)
+    # Control house on the left tower, hoist house on the right, a gantry crane between.
+    for x, w, h in ((-5.0, 1.9, 1.5), (5.0, 1.5, 1.05)):
+        k.box(w, h, 0.95, (x, H, dz + 1.0), CREAM, b=0.05)
+        k.box(w - 0.3, h * 0.42, 0.03, (x, H + h * 0.4, dz + 1.49), GLASS, "glass", b=0)
+        k.windows(w - 0.2, h, 0.85, (x + 0.1, H, dz + 1.1), 1, 4, 2, rng, 0.8, (0.8, 0.42), h * 0.15)
+        k.box(w + 0.22, 0.13, 1.2, (x, H + h, dz + 1.0), SAND_D, b=0.03)
+        k.box(0.4, 0.2, 0.35, (x - 0.3, H + h + 0.13, dz + 0.9), STEEL, "paint")
+    k.strut((-5.6, H + 1.6, dz + 0.9), (-5.6, H + 2.9, dz + 0.9), 0.03, STEEL_D)
+    for x in (1.3, 2.5):
+        for z in (dz - 0.85, dz + 0.45):
+            k.box(0.12, 1.3, 0.12, (x, H + 0.22, z), YELLOW, "paint", b=0)
+        k.box(0.14, 0.16, 1.7, (x, H + 1.5, dz - 0.2), YELLOW, "paint")
+    k.box(1.5, 0.14, 0.3, (1.9, H + 1.64, dz - 0.2), YELLOW, "paint")
+    k.box(0.45, 0.3, 0.4, (1.9, H + 1.75, dz - 0.2), DARK, "paint")
+
+    # Powerhouse on the right bank, fed by penstocks down the slope.
+    k.box(2.9, 0.12, 5.0, (5.85, 0, 4.1), CONCRETE)
+    office(k, 2.2, 1.9, 3.2, 6.0, 3.5, rng, CREAM)
+    for z in (2.4, 3.5, 4.6):
+        k.box(0.12, 1.9, 0.16, (7.14, 0, z), SAND_D)
+        k.cyl(0.24, 0.24, 0.28, (6.0, 2.0, z), STEEL, "metal", 14)
+    for x in (5.4, 6.4):
+        p0, p1 = np.array((x, H - 1.2, dz + 1.2)), np.array((x, 0.9, 2.0))
+        k.tube(p0, p1, 0.27, "#7f98a8", "metal", 14)
+        for t in (0.25, 0.5, 0.75):
+            q = p0 + (p1 - p0) * t
+            k.box(0.7, q[1] + 0.05, 0.2, (x, 0, q[2]), CONCRETE)
+    for x, z in ((5.0, 6.0), (5.0, 6.8)):
+        k.box(0.35, 0.4, 0.35, (x, 0.12, z), "#3a6d94", "paint")
+    exit_tower(k, (6.0, 6.2), (W / 2 - 0.5, 5.0))
+    # Boulders at the foot of the banks.
+    r = np.random.default_rng(9)
+    for q in range(10 if LITE else 26):
+        x, z = -r.uniform(4.4, 7.0), r.uniform(1.5, 7.0)
+        k.blob(r.uniform(0.16, 0.42), (x, ground(x, z), z), "#9b8c74" if r.random() < 0.6 else "#857a69", seed=q + 40, s=(1, 0.75, 1))
+    for q in range(6 if LITE else 16):  # shrubs on the ledges
+        x, z = (-r.uniform(4.6, 6.6), r.uniform(0.6, 5.0)) if q % 2 else (r.uniform(6.3, 6.9), r.uniform(-5.5, 1.0))
+        k.blob(r.uniform(0.16, 0.3), (x, ground(x, z), z), "#5f8a3c", "leaf", seed=q + 90, s=(1, 0.8, 1))
     at = CENTERS["hydro"]
-    for x, z in ((-6.4, 1.7), (-5.7, 2.6), (-6.6, 3.4), (-5.6, 4.3), (-6.5, 5.2), (-5.5, 6.2), (-6.7, 6.6)):
-        tree("pine", x, z, s=r.uniform(0.8, 1.2), at=at)
-    for x, z in ((-6.8, -5.6), (6.8, -5.7), (-3.0, -6.8), (3.4, -6.8), (0.2, -6.9), (-6.9, -2.4), (6.9, -2.6), (5.0, -6.9), (-5.3, -6.9)):
-        tree("pine", x, z, TOP + H + 0.3, r.uniform(0.8, 1.15), at)
+    for kind, x, z, s in (
+        ("pine", -6.6, 0.9, 1.0), ("pine", -5.4, 1.4, 0.75), ("pine", -6.4, 2.3, 0.95), ("pine", -5.2, 3.2, 0.8), ("broad", -6.7, 4.4, 0.8), ("pine", -5.3, 4.9, 0.7),
+        ("broad", -6.3, 5.9, 0.7), ("pine", -6.6, -3.0, 0.9), ("pine", -6.5, -4.7, 1.1), ("pine", -6.3, -6.4, 1.0), ("pine", -4.0, -6.6, 1.15),
+        ("broad", -1.8, -6.7, 0.8), ("pine", 0.6, -6.6, 1.0), ("pine", 3.1, -6.7, 1.1), ("pine", 5.4, -6.5, 0.9), ("pine", 6.6, -5.4, 0.8), ("broad", 6.7, -3.4, 0.6),
+    ):
+        tree(kind, x, z, TOP + ground(x, z) - 0.05, s, at)
 
 
 def thermal(k, rng):
@@ -672,6 +731,13 @@ ROADS = [
 ]
 RIVER = [(-18, -10.0), (-18.6, -8.5), (-22, -8.2), (-26.5, -7.0), (-28.6, -2.5), (-28.0, 3), (-29.5, 8), (-31, 14), (-34, 22)]
 
+POOL = [(-20.4, -9.3), (-15.6, -9.3)]  # where the dam's water lands
+
+
+def river_dist(x, z):
+    """Distance to the river's course, which widens into a pool below the dam."""
+    return np.minimum(seg_dist(x, z, RIVER), np.maximum(seg_dist(x, z, POOL) - 1.0, 0))
+
 
 def seg_dist(x, z, pts):
     best = np.full(np.shape(x), 1e9)
@@ -738,7 +804,7 @@ def land_height(x, z):
     hills = 0.5 + fbm(x, z, 0.09, 3.1)
     h = free * np.maximum(0, hills) * 0.8
     h += andes * (1.5 + 3.6 * np.clip(ridge(x, z, 0.055, 7.7), 0, 2.4)) * (0.65 + 0.35 * smooth(40, 10, side))
-    riv = seg_dist(x, z, RIVER)
+    riv = river_dist(x, z)
     w = 1.25 + 0.6 * smooth(-10, 14, z)
     h = h * smooth(w, w + 5, riv) - 0.75 * (1 - smooth(w - 0.7, w + 0.75, riv))
     c = coast(x, z)
@@ -789,7 +855,7 @@ def land(res):
     for fx, fz, fw, fd, kind in FIELDS:
         inside = (np.abs(x - fx) < fw / 2) & (np.abs(z - fz) < fd / 2)
         col[inside] = srgb("#8a6f4c" if kind == "coffee" else FIELD_COL[kind]) * 0.8
-    co, riv = coast(x, z), seg_dist(x, z, RIVER)
+    co, riv = coast(x, z), river_dist(x, z)
     col = mix(col, srgb("#e2cf9d")[None], smooth(2.6, 1.0, co) * (pd.ravel() > 0.3))
     col = mix(col, srgb("#a99c78")[None], smooth(2.7, 1.9, riv) * 0.8)
     col *= (1 + 0.22 * fine)[:, None]
@@ -799,9 +865,9 @@ def land(res):
     used, inv = np.unique(wt, return_inverse=True)
     depth = np.clip((WATER_Y - P[used, 1]) / 2.2, 0, 1)
     wp = np.stack([P[used, 0], np.full(len(used), WATER_Y), P[used, 2]], 1)
-    flow = smooth(6, 1, co[used])  # green: near the shore; blue: river
+    foam = np.exp(-seg_dist(P[used, 0], P[used, 2], [(-21.2, -10.2), (-14.8, -10.2)]) / 0.8)  # green: white water; blue: river
     isriv = smooth(-3, 1.5, co[used])
-    water = (wp, np.tile([0.0, 1, 0], (len(used), 1)), np.stack([depth, flow, isriv], 1), inv.reshape(-1, 3))
+    water = (wp, np.tile([0.0, 1, 0], (len(used), 1)), np.stack([depth, foam, isriv], 1), inv.reshape(-1, 3))
     used, inv = np.unique(tris, return_inverse=True)
     return (P[used], n[used], col[used], inv.reshape(-1, 3)), water
 
@@ -884,7 +950,7 @@ def forest(rng):
     """Scatters trees over free land: palms by the coast, pines on slopes, broadleaf below."""
     n, tries = (260, 6000) if LITE else (820, 16000)
     x, z = rng.uniform(-50, 34, (2, tries))
-    y, pd, c, rv = land_height(x, z), plate_dist(x, z), coast(x, z), seg_dist(x, z, RIVER)
+    y, pd, c, rv = land_height(x, z), plate_dist(x, z), coast(x, z), river_dist(x, z)
     rd = np.minimum.reduce([seg_dist(x, z, r) for r in ROUTES + ROADS])
     den = fbm(x, z, 0.12, 21, 3)
     ok = (pd > 0.8) & (rd > 1.25) & (c > 1.3) & (rv > 2.3) & (y < 7.2) & (den + rng.uniform(-0.35, 0.35, tries) + smooth(0.6, 3, y) * 0.35 > 0.02)

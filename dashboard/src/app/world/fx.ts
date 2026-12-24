@@ -164,9 +164,17 @@ export function wires(spans: THREE.Vector3[][], pulsesPerWire = 2): Flow & { set
   return flow;
 }
 
+const NOISE_GLSL = /* glsl */ `
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+  }`;
+
 /**
  * Water for the sea, river and reservoir. Vertex colors describe it: red is depth (0 at the
- * shore), green nearness to the coast, blue how much of a river it is.
+ * shore), green white water, blue how much of a river it is.
  */
 export function waterMaterial() {
   return new THREE.ShaderMaterial({
@@ -186,16 +194,26 @@ export function waterMaterial() {
       uniform vec3 uBg;
       varying vec2 vGround;
       varying vec3 vWater;
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
-      float noise(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-      }
+      ${NOISE_GLSL}
       void main() {
         float depth = vWater.r;
-        vec2 drift = mix(vec2(0.25, -0.18), vec2(0.0, 1.1), vWater.b) * uTime;
+        vec2 drift = vec2(0.25, -0.18) * uTime;
         float a = noise(vGround * 1.1 - drift), b = noise(vGround * 2.7 + vec2(uTime * 0.3, 5.0) - drift * 1.6);
+        // The river leaves the dam toward +z, turns west below it, then runs down to the sea.
+        float west = smoothstep(-10.0, -8.6, vGround.y) * smoothstep(-18.5, -21.0, vGround.x) * (1.0 - smoothstep(-25.0, -28.0, vGround.x));
+        vec2 dir = normalize(mix(vec2(-0.12, 1.0), vec2(-1.0, 0.2), west));
+        // Carried downstream in two overlapping phases, so the bends never smear the pattern.
+        float ra = 0.0, rb = 0.0, streak = 0.0;
+        for (int i = 0; i < 2; i++) {
+          float ph = fract(uTime * 0.4 + 0.5 * float(i));
+          float w = 1.0 - abs(1.0 - 2.0 * ph);
+          vec2 q = vGround - dir * ph * 3.2 + float(i) * 17.3;
+          ra += w * noise(q * 1.1);
+          rb += w * noise(q * 2.7);
+          streak += w * mix(noise(q * vec2(4.5, 0.9)), noise(q * vec2(0.9, 4.5)), west);
+        }
+        a = mix(a, ra, vWater.b);
+        b = mix(b, rb, vWater.b);
         float wave = a * 0.6 + b * 0.4;
         vec3 shallow = mix(vec3(0.018, 0.085, 0.12), vec3(0.11, 0.46, 0.5), uLight);
         vec3 deep = mix(vec3(0.005, 0.026, 0.055), vec3(0.018, 0.16, 0.3), uLight);
@@ -205,42 +223,87 @@ export function waterMaterial() {
         // Foam: a line at the shore and swells rolling in from the sea.
         float swell = smoothstep(0.86, 1.0, sin(depth * 34.0 + uTime * 0.9 + a * 2.5)) * smoothstep(0.42, 0.06, depth) * (1.0 - vWater.b);
         float shore = smoothstep(0.07 + 0.03 * b, 0.02, depth) * 0.8;
-        col = mix(col, mix(vec3(0.2, 0.28, 0.36), vec3(0.9, 0.96, 0.96), uLight), clamp(shore + swell * (0.35 + 0.5 * b), 0.0, 0.85));
+        float white = vWater.b * smoothstep(0.6, 0.85, streak) * 0.35 + smoothstep(1.05 - vWater.g, 1.45 - vWater.g, 0.25 + 0.75 * wave) * smoothstep(0.02, 0.2, vWater.g);
+        col = mix(col, mix(vec3(0.2, 0.28, 0.36), vec3(0.9, 0.96, 0.96), uLight), clamp(shore + swell * (0.35 + 0.5 * b) + white, 0.0, 0.92));
         gl_FragColor = vec4(mix(col, uBg, ${FADE_GLSL}), 1.0);
       }`,
   });
 }
 
-/** Marks a plain plane as water of one depth, still or (`river` = 1) flowing to +z (see waterMaterial). */
-export function plainWater(geo: THREE.BufferGeometry, depth: number, river = 0) {
-  const n = geo.attributes.position!.count;
-  geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3).map((_, i) => [depth, 0, river][i % 3]!), 3));
+/**
+ * Marks a flat plane (turned face up) as water of one depth, still or (`river` = 1) flowing
+ * to +z, with `foam` of white water at its upstream edge fading out downstream (see waterMaterial).
+ */
+export function plainWater(geo: THREE.BufferGeometry, depth: number, river = 0, foam = 0) {
+  const uv = geo.attributes.uv!;
+  const color = new Float32Array(uv.count * 3);
+  for (let i = 0; i < uv.count; i++) color.set([depth, foam * uv.getY(i) ** 1.4, river], i * 3);
+  geo.setAttribute("color", new THREE.BufferAttribute(color, 3));
   return geo;
 }
 
 const clockUniform = { get value() { return clock.t; } };
 
-/** Falling or flowing water: streaks scrolling along the plane's v axis. */
-export function streamMaterial(speed = 1.6, opacity = 0.85) {
-  return new THREE.ShaderMaterial({
-    uniforms: { uTime: clockUniform, uSpeed: { value: speed }, uOpacity: { value: opacity }, uLight: { value: 0 } },
-    vertexShader: VERT_UV,
-    fragmentShader: /* glsl */ `
-      uniform float uTime, uSpeed, uOpacity, uLight;
+/** Seconds water takes to reach each [y, z] point of a slope, speeding up as it drops. */
+export function fallTimes(profile: [number, number][]): number[] {
+  const out = [0];
+  for (let i = 1; i < profile.length; i++) {
+    const [[y0, z0], [y1, z1]] = [profile[i - 1]!, profile[i]!];
+    const speed = Math.sqrt(1 + 5 * Math.max(0, profile[0]![0] - (y0 + y1) / 2));
+    out.push(out[i - 1]! + Math.hypot(y1 - y0, z1 - z0) / speed);
+  }
+  return out;
+}
+
+/** A sheet of water `width` wide, running down `profile` ([y, z], top first). `foam`: how white it starts and ends. */
+export function waterfall(width: number, profile: [number, number][], foam: [number, number]) {
+  const times = fallTimes(profile);
+  const geo = new THREE.PlaneGeometry(width, 1, 1, profile.length - 1);
+  const pos = geo.attributes.position!;
+  const uv = geo.attributes.uv!;
+  const white = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const row = Math.floor(i / 2);
+    pos.setXYZ(i, pos.getX(i), ...profile[row]!);
+    uv.setXY(i, pos.getX(i), times[row]!);
+    white[i] = foam[0] + (foam[1] - foam[0]) * (times[row]! / times.at(-1)!);
+  }
+  geo.setAttribute("aFoam", new THREE.BufferAttribute(white, 1));
+  return new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    uniforms: { uTime: clockUniform, uLight: { value: 0 }, uHalf: { value: width / 2 } },
+    vertexShader: /* glsl */ `
+      attribute float aFoam;
       varying vec2 vUv;
+      varying float vFoam;
       void main() {
-        float streak = 0.5 + 0.5 * sin(vUv.x * 70.0 + sin(vUv.x * 13.0) * 3.0);
-        float s = fract(vUv.y * 2.5 - uTime * uSpeed + streak * 0.35);
-        float foam = smoothstep(0.55, 1.0, s) * streak;
-        vec3 col = mix(vec3(0.12, 0.45, 0.52), vec3(0.95, 1.0, 1.0), foam) * mix(0.34, 1.0, uLight);
-        gl_FragColor = vec4(col, uOpacity * (0.6 + 0.4 * foam));
+        vUv = uv;
+        vFoam = aFoam;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
-    transparent: true, depthWrite: false, side: THREE.DoubleSide,
-  });
+    fragmentShader: /* glsl */ `
+      uniform float uTime, uLight, uHalf;
+      varying vec2 vUv;
+      varying float vFoam;
+      ${NOISE_GLSL}
+      void main() {
+        // vUv.y is the travel time from the top, so a pattern fixed in (vUv.y - uTime) moves
+        // down with the water, stretching as it speeds up.
+        float s = vUv.y - uTime;
+        float broad = noise(vec2(vUv.x * 2.2, s * 2.4));
+        float fine = noise(vec2(vUv.x * 9.0 + broad, s * 3.6));
+        float thread = noise(vec2(vUv.x * 24.0, s * 2.2 + 7.0));
+        float n = broad * 0.35 + fine * 0.4 + thread * 0.25;
+        float edge = smoothstep(uHalf - 0.35, uHalf, abs(vUv.x));
+        float foam = smoothstep(0.95, 1.35, n + vFoam * 0.85 + edge * 0.3);
+        vec3 body = mix(vec3(0.012, 0.09, 0.14), vec3(0.03, 0.34, 0.47), uLight) * (0.7 + 0.7 * n);
+        gl_FragColor = vec4(mix(body, mix(vec3(0.24, 0.32, 0.4), vec3(0.92, 0.98, 1.0), uLight), foam), 1.0);
+      }`,
+    side: THREE.DoubleSide,
+  }));
 }
 
 /** Rising steam or smoke from emitters at `sources`. `rate` is cycles per second. */
-export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size = 2.6, color = new THREE.Color(0.75, 0.78, 0.8)) {
+export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size = 2.6, color = new THREE.Color(0.75, 0.78, 0.8), wind = new THREE.Vector2(2.2, -0.8)) {
   const n = sources.length * perSource;
   const pos = new Float32Array(n * 3);
   const seed = new Float32Array(n);
@@ -255,20 +318,21 @@ export function plume(sources: THREE.Vector3[], perSource = 26, height = 7, size
   geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
   const uniforms = {
     uTime: clockUniform, uRate: { value: 0.12 }, uScale: { value: 10 }, uHeight: { value: height },
-    uSize: { value: size }, uColor: { value: color }, uDensity: { value: 1 }, uLight: { value: 0 },
+    uSize: { value: size }, uColor: { value: color }, uDensity: { value: 1 }, uWind: { value: wind }, uLight: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms,
     vertexShader: /* glsl */ `
       attribute float aSeed;
       uniform float uTime, uRate, uScale, uHeight, uSize;
+      uniform vec2 uWind;
       varying float vAlpha;
       void main() {
         float t = fract(uTime * uRate + aSeed);
         vec3 p = position;
         p.y += t * uHeight;
-        p.x += t * t * 2.2 + sin(aSeed * 40.0 + t * 3.0) * 0.5 * t;
-        p.z += cos(aSeed * 23.0 + t * 2.0) * 0.5 * t - t * t * 0.8;
+        p.x += t * t * uWind.x + sin(aSeed * 40.0 + t * 3.0) * 0.5 * t;
+        p.z += cos(aSeed * 23.0 + t * 2.0) * 0.5 * t + t * t * uWind.y;
         vAlpha = smoothstep(0.0, 0.12, t) * (1.0 - t);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         gl_PointSize = uSize * (0.45 + t * 1.1) * uScale;
